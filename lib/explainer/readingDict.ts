@@ -98,28 +98,54 @@ const allIndexes = (s: string, sub: string): number[] => {
   return out;
 };
 
+const KANJI = /[一-龯々〆ヶ]/;
+/**
+ * ナレーションの中の語の位置のうち、その語が単独で使われているもの（前後の漢字とつながって長い熟語の一部になっていないもの）。
+ * 例：「空」＝そら を覚えていても、「空白域」「空売り」の中の「空」には当てはめない（熟語では読み方が変わるため）。
+ * 漢字2文字以上の語（市場＝しじょう 等）は熟語の中でも読みが変わりにくいので、「株式市場」の中でも当てはめる。
+ */
+function standalonePositions(narr: string, word: string): number[] {
+  const all = allIndexes(narr, word);
+  if ([...word].filter((c) => KANJI.test(c)).length >= 2) return all;
+  return all.filter((at) => {
+    if (KANJI.test(word[0]) && at > 0 && KANJI.test(narr[at - 1])) return false;
+    if (KANJI.test(word[word.length - 1]) && KANJI.test(narr[at + word.length] || '')) return false;
+    return true;
+  });
+}
+
 /**
  * 読み上げ文（ひらがな）の補正。ナレーションに語が出てくる回数だけ、文中の位置が近い「間違った読み」を正しい読みに直す
  * （「新たな」と「新しい」が同じ文にあっても、「新しい」の読み「あたらしい」まで直さないため）。
  * 語が空の項目は、間違った読みをすべて直す（制作者が覚えさせた、ほかの語と紛れない読み）。
+ * 長い語から先に当てはめ、長い語の正しい読み（例：空白域＝くうはくいき）になっている部分は、短い語（例：空＝そら）では書き換えない。
+ * 語が長い熟語の一部として使われている位置（「空白域」の中の「空」）も対象にしない。
  */
 export function applyReadingDict(reading: string, narration: string): string {
   let r = String(reading || '');
   const narr = String(narration || '');
   if (!r) return r;
-  for (const e of getReadingDict()) {
+  const dict = getReadingDict().slice().sort((a, b) => (b.word.length - a.word.length));
+  for (const e of dict) {
     const wrongs = e.wrong.slice().sort((a, b) => b.length - a.length);
     if (!wrongs.length) continue;
     if (!e.word) {
       for (const w of wrongs) r = r.split(w).join(e.reading);
       continue;
     }
-    const pos = allIndexes(narr, e.word);
+    const pos = standalonePositions(narr, e.word);
     if (!pos.length) continue;
+    // ナレーションにある、この語を含む長い語の正しい読みの部分は守る
+    const guard: { at: number; len: number }[] = [];
+    for (const o of dict) {
+      if (o === e || o.word.length <= e.word.length || !o.word.includes(e.word) || !narr.includes(o.word)) continue;
+      for (const at of allIndexes(r, o.reading)) guard.push({ at, len: o.reading.length });
+    }
     // 候補：間違った読みの出現位置（長いものを先に取り、重なる短いものは除く）
     const cands: { at: number; len: number }[] = [];
     for (const w of wrongs) {
       for (const at of allIndexes(r, w)) {
+        if (guard.some((g) => at < g.at + g.len && g.at < at + w.length)) continue;
         if (cands.some((c) => at < c.at + c.len && c.at < at + w.length)) continue;
         cands.push({ at, len: w.length });
       }
@@ -146,7 +172,11 @@ export function applyReadingDict(reading: string, narration: string): string {
 export function applyReadingDictToText(text: string): string {
   let s = String(text || '');
   const list = getReadingDict().filter((e) => e.word).sort((a, b) => b.word.length - a.word.length);
-  for (const e of list) s = s.split(e.word).join(e.reading);
+  for (const e of list) {
+    // 長い熟語の一部（「空白域」の中の「空」など）は置き換えない（音声合成が熟語として読む）
+    const pos = standalonePositions(s, e.word);
+    for (const at of pos.reverse()) s = s.slice(0, at) + e.reading + s.slice(at + e.word.length);
+  }
   return s;
 }
 

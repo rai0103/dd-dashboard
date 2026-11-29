@@ -28,3 +28,18 @@ test('制作者が覚えさせた読みはプロンプトと補正に入る', ()
   assert.ok(getReadingDict().some((e) => e.word === '続報'));
   setUserReadings([]);
 });
+
+test('「空＝そら」を覚えていても「空白域」の「くう」は書き換えない（熟語の一部・長い語を優先）', () => {
+  setUserReadings([{ word: '空白域', reading: 'くうはくいき', wrong: ['そらはくいき'] }, { word: '空', reading: 'そら', wrong: ['くう'] }]);
+  assert.equal(applyReadingDict('ちずのくうはくいきが、ひろがります。', '地図の空白域が広がります。'), 'ちずのくうはくいきが、ひろがります。');
+  assert.equal(applyReadingDict('ちずのそらはくいきが、ひろがります。', '地図の空白域が広がります。'), 'ちずのくうはくいきが、ひろがります。');
+  // 単独の「空」は従来どおり直す
+  assert.equal(applyReadingDict('くうをみあげる。', '空を見上げる。'), 'そらをみあげる。');
+  // 同じ文に両方あっても、空白域の読みは守る
+  assert.equal(applyReadingDict('くうのしたの、くうはくいき。', '空の下の、空白域。'), 'そらのしたの、くうはくいき。');
+  // 熟語だけ（辞書に空白域が無くても）「空」は当てはめない
+  setUserReadings([{ word: '空', reading: 'そら', wrong: ['くう'] }]);
+  assert.equal(applyReadingDict('くうはくいき', '空白域'), 'くうはくいき');
+  assert.equal(applyReadingDictToText('空白域と空売り、青い空'), '空白域と空売り、青いそら');
+  setUserReadings([]);
+});
