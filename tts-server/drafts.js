@@ -94,36 +94,91 @@ const draftDir = (u) => (u.searchParams.get('imported') ? path.join(IMPORTED, sa
 const cleanLine = (l) => l.replace(/\*\*/g, '').replace(/^\s*(?:[-・*•]|[0-9０-９]{1,2}\s*[.．)）、])\s*/, '').replace(/^[「『]|[」』]$/g, '').trim();
 const okTheme = (l) => l && l.length <= 40 && !/[:：]$/.test(l) && !/^(以下|次の|こちら|上記|※)/.test(l);
 
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const jaDate = (d) => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+/** 話題の鮮度：今日から何日前までの報道を「今の話題」とみなすか */
+const FRESH_DAYS = 4;
+
+/** 「ジャンル｜YYYY-MM-DD｜テーマ」または「YYYY-MM-DD｜テーマ」の行を読む（日付が無い・読めない行は null） */
+function parseThemeLine(raw) {
+  const l = cleanLine(raw);
+  const parts = l.split(/\s*[|｜]\s*/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  const di = parts.findIndex((x) => /^\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?$/.test(x));
+  if (di < 0) return null;
+  const m = parts[di].match(/^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/);
+  const date = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  const rest = parts.filter((_, i) => i !== di);
+  const theme = cleanLine(rest[rest.length - 1] || '');
+  const genre = rest.length >= 2 ? rest[0] : '';
+  return { genre, date, theme };
+}
+/** 日付が今日から FRESH_DAYS 日以内か（未来の日付は1日まで許す） */
+function isFreshDate(date, now = new Date()) {
+  const t = Date.parse(`${date}T00:00:00`);
+  if (!Number.isFinite(t)) return false;
+  const today = Date.parse(`${ymd(now)}T00:00:00`);
+  const diff = (today - t) / 86400000;
+  return diff >= -1 && diff <= FRESH_DAYS;
+}
+
 /**
- * 前日の話題のニュースから、解説動画のテーマ候補をGemini（Google検索）で集める。
- * genres（{label, hint}）を渡すと、ジャンルごとに候補を集め、[{ genre, theme }] も返す
+ * 候補のテーマが「今」の話題か、Gemini（Google検索）にもう一度確かめる。
+ * 過去の同じ時期（前年・前々年の同じ日付）の出来事を今の話題と取り違えることがあったため。
+ * 確認できなかった（エラー）ときは、日付の確認だけで通す。
+ */
+async function verifyFresh(researchWithGemini, list, now = new Date()) {
+  if (!list.length) return list;
+  const prompt = `今日は${jaDate(now)}です。次の各テーマについて、Web検索でこの話題の最新の報道日を確認し、今日から${FRESH_DAYS}日以内（${ymd(new Date(now.getTime() - FRESH_DAYS * 86400000))}〜${ymd(now)}）に新しい動き・報道があるかを判定してください。\n` +
+    `年に注意してください。前年・前々年などの同じ時期の出来事は「いいえ」です。\n` +
+    `出力は1行に1件、「番号｜最新の報道日（YYYY-MM-DD）｜はい または いいえ」の形だけで書いてください（説明・前置きは書かない）。\n` +
+    list.map((x, i) => `${i + 1}. ${x.theme}`).join('\n');
+  let r;
+  try { r = await researchWithGemini(prompt); } catch { return list; }
+  if (!r || (r.error && !r.text)) return list;
+  const verdict = new Map();
+  for (const raw of String(r.text || '').split(/\r?\n/)) {
+    const m = cleanLine(raw).match(/^(\d{1,2})\s*[|｜.．]\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2})?\s*[|｜]?\s*(はい|いいえ)/);
+    if (!m) continue;
+    const ok = m[3] === 'はい' && (!m[2] || isFreshDate(m[2].replace(/\//g, '-').replace(/-(\d)(?=-|$)/g, '-0$1'), now));
+    verdict.set(Number(m[1]) - 1, ok);
+  }
+  if (!verdict.size) return list; // 形式どおりに返らなかったときは日付の確認だけで通す
+  return list.filter((_, i) => verdict.get(i) !== false && verdict.has(i));
+}
+
+/**
+ * 直近（今日から FRESH_DAYS 日以内）に話題になったニュースから、解説動画のテーマ候補をGemini（Google検索）で集める。
+ * 各候補には報道日を付けてもらい、古い日付・日付の無い候補は除き、最後にもう一度「今の話題か」を確かめる。
+ * genres（{label, hint}）を渡すと、ジャンルごとに候補を集め、[{ genre, theme, date }] も返す
  */
 async function trending(researchWithGemini, n, exclude, genres) {
-  const y = new Date(Date.now() - 86400000);
-  const d = `${y.getFullYear()}年${y.getMonth() + 1}月${y.getDate()}日`;
+  const now = new Date();
+  const from = new Date(now.getTime() - FRESH_DAYS * 86400000);
+  const period = `${jaDate(from)}〜${jaDate(now)}`;
   const ex = exclude.length ? `\n次の話題は過去に動画にしたので、同じ話題（言い方を変えたものも含む）は除いてください：${exclude.slice(-120).join('、')}` : '';
-  if (Array.isArray(genres) && genres.length) {
-    const uniq = [];
-    for (const g of genres) if (g && g.label && !uniq.some((u) => u.label === g.label)) uniq.push(g);
+  const freshRule = `今日は${jaDate(now)}です。${period}に報道された新しい出来事・発表だけにしてください。年に注意し、前年・前々年など過去の同じ時期の出来事は絶対に含めないでください。最新のWeb情報で、報道日を確認したものだけにしてください。`;
+  const uniq = [];
+  for (const g of Array.isArray(genres) ? genres : []) if (g && g.label && !uniq.some((u) => u.label === g.label)) uniq.push(g);
+  let prompt;
+  if (uniq.length) {
     const per = Math.max(3, Math.ceil(n / uniq.length) + 2);
-    const prompt = `${d}前後に話題になったニュースの中から、「ニュース・キーワード解説」のYouTube動画のテーマに向くものを、次のジャンルごとに${per}件ずつ挙げてください。最新のWeb情報で確認したものだけにしてください。\n${uniq.map((g) => `・${g.label}：${g.hint || ''}`).join('\n')}\n出力は1行に1件、「ジャンル名｜テーマ」の形（テーマは30字以内の日本語。例：日本経済｜日銀が政策金利を0.75%に引き上げ）。ジャンル名は上の名前をそのまま使ってください。番号・記号・説明・前置きは書かないでください。${ex}`;
-    const r = await researchWithGemini(prompt);
-    if (r.error && !r.text) throw new Error(r.error);
-    const items = [];
-    for (const raw of String(r.text || '').split(/\r?\n/)) {
-      const l = cleanLine(raw);
-      const m = l.match(/^(.+?)\s*[|｜]\s*(.+)$/);
-      if (!m) continue;
-      const g = uniq.find((u) => m[1].includes(u.label));
-      const theme = cleanLine(m[2]);
-      if (g && okTheme(theme)) items.push({ genre: g.label, theme });
-    }
-    return { themes: items.map((x) => x.theme), items };
+    prompt = `直近に話題になったニュースの中から、「ニュース・キーワード解説」のYouTube動画のテーマに向くものを、次のジャンルごとに${per}件ずつ挙げてください。${freshRule}\n${uniq.map((g) => `・${g.label}：${g.hint || ''}`).join('\n')}\n出力は1行に1件、「ジャンル名｜報道日（YYYY-MM-DD）｜テーマ」の形（テーマは30字以内の日本語。例：日本経済｜${ymd(now)}｜日銀が政策金利を0.75%に引き上げ）。ジャンル名は上の名前をそのまま使ってください。番号・記号・説明・前置きは書かないでください。${ex}`;
+  } else {
+    prompt = `直近に日本で話題になったニュース（経済・金融・マーケット・ビジネス・テクノロジー・社会）の中から、「ニュース・キーワード解説」のYouTube動画のテーマに向くものを${n + 5}件挙げてください。${freshRule}\n出力は1行に1件、「報道日（YYYY-MM-DD）｜テーマ」の形（テーマは30字以内の日本語。例：${ymd(now)}｜日銀が政策金利を0.75%に引き上げ）。番号・記号・説明・前置きは書かないでください。${ex}`;
   }
-  const prompt = `${d}に日本で話題になったニュース（経済・金融・マーケット・ビジネス・テクノロジー・社会）の中から、「ニュース・キーワード解説」のYouTube動画のテーマに向くものを${n + 5}件挙げてください。最新のWeb情報で確認したものだけにしてください。\n出力は1行に1件、テーマだけ（30字以内の日本語。例：日銀が政策金利を0.75%に引き上げ）。番号・記号・説明・前置きは書かないでください。${ex}`;
   const r = await researchWithGemini(prompt);
   if (r.error && !r.text) throw new Error(r.error);
-  return { themes: String(r.text || '').split(/\r?\n/).map(cleanLine).filter(okTheme), items: [] };
+  let items = [];
+  for (const raw of String(r.text || '').split(/\r?\n/)) {
+    const x = parseThemeLine(raw);
+    if (!x || !okTheme(x.theme) || !isFreshDate(x.date, now)) continue;
+    const g = uniq.length ? uniq.find((u) => x.genre.includes(u.label)) : null;
+    if (uniq.length && !g) continue;
+    items.push({ genre: g ? g.label : '', theme: x.theme, date: x.date });
+  }
+  items = await verifyFresh(researchWithGemini, items, now);
+  return { themes: items.map((x) => x.theme), items: uniq.length ? items : [] };
 }
 
 /** 処理したら true を返す */
@@ -254,4 +309,4 @@ async function handleDrafts(req, res, pathname, deps) {
   }
 }
 
-module.exports = { handleDrafts };
+module.exports = { handleDrafts, _test: { parseThemeLine, isFreshDate, verifyFresh, trending } };

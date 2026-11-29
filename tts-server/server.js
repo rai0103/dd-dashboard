@@ -287,9 +287,13 @@ async function handlePostResearch(req, res) {
   // focus（検索プロンプト）がある場合、「focusの語句だけを単独で検索してテーマと無関係な結果が
   // 混ざる」ことがあったため、Web検索のキーワードには必ずテーマの固有名詞を含め、focusは
   // 「テーマに加えて特に注目する観点」として扱うよう明示的に指示する。
-  const prompt = focus
+  const prompt0 = focus
     ? `次のニュース・キーワードについて、動画解説の参考資料として使える内容を、最新のWeb情報に基づいて日本語で詳しく要約してください（400〜600字程度）。数値・日付・固有名詞はできるだけ正確に、出典ごとに書き分けず一つの文章としてまとめてください。\n\nテーマ: ${topic}\n\n上記テーマに加えて、特に次の観点を中心に調べてください: ${focus}\n\n重要：Web検索のキーワードには、上記テーマの固有名詞（人名・組織名・地名・制度名など）を必ず含めてください。「${focus}」という語句だけを単独で検索しないでください（テーマと無関係な一般的な記事が混ざってしまいます）。検索は必ず「テーマ＋観点」の組み合わせで行ってください。`
     : `次のニュース・キーワードについて、動画解説の参考資料として使える内容を、最新のWeb情報に基づいて日本語で詳しく要約してください（400〜600字程度）。数値・日付・固有名詞はできるだけ正確に、出典ごとに書き分けず一つの文章としてまとめてください。\n\nテーマ: ${topic}`;
+  // 古い出来事の記事ばかり集めて「今」の状況が抜けないよう、今日の日付を伝え、最新の動きを必ず含めてもらう
+  const now = new Date();
+  const todayJa = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`;
+  const prompt = `${prompt0}\n\n今日は${todayJa}です。日付は必ず年を含めて書いてください。テーマについての直近（おおむね1か月以内）の最新の動きと現在の状況を必ず含めてください。中心の出来事が今日よりかなり前のもの（前年以前など）なら、その後どうなったか・今どうなっているかを中心にまとめてください。`;
   const [claude, gemini] = await Promise.all([
     researchWithClaude(prompt).catch((e) => ({ text: '', urls: [], error: String(e && e.message ? e.message : e) })),
     researchWithGemini(prompt).catch((e) => ({ text: '', urls: [], error: String(e && e.message ? e.message : e) })),

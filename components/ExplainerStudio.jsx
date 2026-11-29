@@ -2120,6 +2120,12 @@ export default function ExplainerStudio() {
           status.step = `画像の自動挿入：${en && sh > 0 ? `オン（スライドの${Math.round(sh * 100)}%・AI生成${Math.round(ai * 100)}%）` : "オフ"}${im ? "" : "（設定の控えから）"}`; status.stepAt = Date.now(); await saveDraftStatus(status).catch(() => {}); await sleep(600); }
         const doneThemes = new Set(status.results.map((r) => r.theme));
         const want = urgentOnly ? 10 : Math.max(0, sch.count - status.results.length);
+        // 自動で選んだ話題は「今」の話題として作る（過去の同じ時期の出来事を新しいニュースのように扱わない）
+        const timelyNote = (date) => {
+          const d = new Date(); const today = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+          const on = date ? `（${date.replace(/^(\d{4})-0?(\d{1,2})-0?(\d{1,2})$/, "$1年$2月$3日")}ごろの報道）` : "";
+          return `この動画は、${today}時点で話題になっているニュース${on}として作る。冒頭で「いま何が起きているか」と直近の動きの日付を示し、章立ては直近の出来事→背景・経緯→今後の見通し・注目点の順を基本にする。過去の出来事は背景として短く扱い、今の状況とのつながりを必ず説明する。参考資料が古い出来事ばかりで直近の動きが確認できない場合も、最新の状況を中心に構成する。`;
+        };
         const queue = sch.keywords.filter((k) => (!urgentOnly || k.urgent) && !doneThemes.has(k.theme)).slice(0, want).map((k) => ({ ...k, source: "reserved" }));
         const history = Array.isArray(st.history) ? st.history : [];
         // 続編：記録で「続編」に印を付けたテーマは、前回の動画以降の新しい情報で続編を作る（予約テーマの次、話題のニュースより先）
@@ -2153,10 +2159,11 @@ export default function ExplainerStudio() {
             if (Array.isArray(items) && items.length) {
               for (const g of slots) {
                 const hit = items.find((x) => x.genre === g.label && fresh(x.theme)) ?? items.find((x) => fresh(x.theme)); // そのジャンルで残りが無ければ、ほかのジャンルの候補で埋める
-                if (hit) queue.push({ theme: hit.theme, mode: "news", source: "auto", genre: hit.genre });
+                if (hit) queue.push({ theme: hit.theme, mode: "news", source: "auto", genre: hit.genre, date: hit.date, note: timelyNote(hit.date) });
               }
             }
-            for (const t of themes) { if (queue.length >= want) break; if (fresh(t)) queue.push({ theme: t, mode: "news", source: "auto" }); }
+            for (const t of themes) { if (queue.length >= want) break; if (fresh(t)) { const it = (items || []).find((x) => x.theme === t); queue.push({ theme: t, mode: "news", source: "auto", date: it?.date, note: timelyNote(it?.date) }); } }
+            if (!queue.some((q) => q.source === "auto")) status.message = "直近（数日以内）に報道された話題を確認できなかったため、話題のニュースからの自動生成は見送りました（古い話題で作らないため）。";
           } catch (e) { status.message = `話題のニュースを取得できませんでした：${e?.message || e}`; }
         }
         // 進み具合を status.step に書き出す（scripts/auto-draft.mjs がログに残し、止まった場所が分かるようにする）
