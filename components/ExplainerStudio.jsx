@@ -15,7 +15,7 @@ import ImageFitModal, { FitThumb } from "@/components/ImageFitModal";
 import SceneImagePicker from "@/components/SceneImagePicker";
 import WebImageSearchPanel from "@/components/WebImageSearchPanel";
 import { findProperNouns } from "@/lib/explainer/properNouns";
-import { Droplets, Globe, Play, Pause, Square, Camera, Download, Upload, X, GripVertical, MessageSquare, ChevronRight, Lock, Unlock, Link2, FileText, Type, Sparkles, Copy, AlertTriangle, Check, Image as ImageIcon, RefreshCw, Plus, ArrowLeft, Search, ExternalLink, Eye, EyeOff, Pin, PinOff, Maximize2 } from "lucide-react";
+import { Droplets, RotateCcw, Globe, Play, Pause, Square, Camera, Download, Upload, X, GripVertical, MessageSquare, ChevronRight, Lock, Unlock, Link2, FileText, Type, Sparkles, Copy, AlertTriangle, Check, Image as ImageIcon, RefreshCw, Plus, ArrowLeft, Search, ExternalLink, Eye, EyeOff, Pin, PinOff, Maximize2 } from "lucide-react";
 import { voiceGender } from "@/lib/videoAnalysts";
 import { AudioMixer, getTtsBaseUrl } from "@/lib/videoAudioMixer";
 import { listAivisVoices, isAivisVoice, getAivisUrl } from "@/lib/videoAivisClient";
@@ -30,7 +30,7 @@ import { generateProject, generateShort, rewriteScene, rewriteNarration, applyLe
 import { pickImageScenes, splitFreeAi, canHaveImage, spreadPick } from "@/lib/explainer/autoImages";
 import { AiClientError } from "@/lib/explainer/aiClient";
 import { referenceBlocks, referenceTexts, fetchUrlReference, fileToBase64, newRefId, refLabel, requiredRefNotes, MAX_PDF_BYTES } from "@/lib/explainer/references";
-import { lintScenes, buildDescription, sourcesScene, assembleLong, applyTermReadings, findVerbatimOverlaps, predictTotalSec, suggestRate, COMFORT_RATE, normalizeVisual, minSecFor, sanitizeReading, isKanaReading } from "@/lib/explainer/scriptModel";
+import { lintScenes, buildDescription, sourcesScene, assembleLong, applyTermReadings, findVerbatimOverlaps, predictTotalSec, suggestRate, COMFORT_RATE, normalizeVisual, minSecFor, sanitizeReading, isKanaReading, carryOverSceneAssets, recoverableBackgrounds } from "@/lib/explainer/scriptModel";
 import { saveImage, listImages, deleteImage } from "@/lib/explainer/imageStore";
 import { generateImage } from "@/lib/explainer/imageClient";
 import { searchFreeImages, fetchFreeImage, rankFreeImages } from "@/lib/explainer/freeImageClient";
@@ -824,7 +824,7 @@ export default function ExplainerStudio() {
       const idx = scenes.findIndex((x) => x.id === sc.id);
       const neighbors = [scenes[idx - 1], scenes[idx + 1]].filter(Boolean).map((x) => x.narration);
       const nsc = await rewriteScene(genInput(), project.videoTitle, PARA_INSTR(ov), sc, neighbors, format);
-      setScenes((list) => list.map((x) => (x.id === sc.id ? { ...nsc, visual: x.visual, minSec: x.minSec, title: x.title } : x)));
+      setScenes((list) => list.map((x) => (x.id === sc.id ? { ...carryOverSceneAssets(x, nsc), visual: x.visual, minSec: x.minSec, title: x.title } : x)));
     } catch (e) { setAiError(errMsg(e)); }
     finally { setParaBusyId(null); }
   };
@@ -874,8 +874,13 @@ export default function ExplainerStudio() {
     const ac = new AbortController(); bulkAiAbortRef.current = ac;
     setBulkAiBusy("準備中…"); setBulkAiError("");
     try {
+      const before = scenes;
       const { scenes: out, failCount, cancelled } = await bulkRewriteAllScenes(scenes, genInput(), project.videoTitle, format, instr, ac.signal, (k, n) => setBulkAiBusy(`修正中…（${k}/${n}）`));
-      setScenes(out);
+      // 一括修正の前の場面を控えておく（「一括修正を元に戻す」用。再読み込みしても残るよう保存もする）
+      saveBulkUndo({ key: projectKeyOf(project), format, at: Date.now(), instruction: instr, scenes: before });
+      // 処理中に付けた背景・画像なども消さないよう、今の場面に書き直した文だけを重ねる（画像・背景は今の場面から引き継ぐ）
+      const byId = new Map(out.map((x) => [x.id, x]));
+      setScenes((list) => list.map((s) => (byId.has(s.id) ? carryOverSceneAssets(s, byId.get(s.id)) : s)));
       setBulkAiOpen(false); setBulkAiText("");
       if (cancelled) setBulkAiError("キャンセルしました（それまでの場面は反映済みです）。");
       else if (failCount > 0) setBulkAiError(`${failCount}件の場面で修正に失敗しました（他の場面は適用済みです）。`);
@@ -883,6 +888,20 @@ export default function ExplainerStudio() {
     finally { setBulkAiBusy(""); bulkAiAbortRef.current = null; }
   };
   const cancelBulkAi = () => bulkAiAbortRef.current?.abort();
+  // [一括修正を元に戻す] 一括修正の直前の場面（長尺・ショートそれぞれ）を1つだけ控える
+  const BULK_UNDO_KEY = "explainer-bulk-undo-v1";
+  const projectKeyOf = (p) => (p ? `${p.createdAt || ""}:${p.topic || ""}` : "");
+  const [bulkUndo, setBulkUndo] = useState(null);
+  useEffect(() => { try { setBulkUndo(JSON.parse(localStorage.getItem(BULK_UNDO_KEY) || "null")); } catch (e) { /* ignore */ } }, []);
+  const saveBulkUndo = (v) => { setBulkUndo(v); try { if (v) localStorage.setItem(BULK_UNDO_KEY, JSON.stringify(v)); else localStorage.removeItem(BULK_UNDO_KEY); } catch (e) { /* 容量不足などは画面上の控えだけにする */ } };
+  const canUndoBulk = !!(bulkUndo && project && bulkUndo.key === projectKeyOf(project) && bulkUndo.format === format && Array.isArray(bulkUndo.scenes));
+  const undoBulkAi = () => {
+    if (!canUndoBulk) return;
+    const t = new Date(bulkUndo.at);
+    if (!confirm(`${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")} の一括修正（「${(bulkUndo.instruction || "").slice(0, 40)}」）の前の台本に戻します。\n一括修正のあとに行った変更も元に戻ります。よろしいですか？`)) return;
+    setScenes(bulkUndo.scenes);
+    saveBulkUndo(null); setBulkAiError("");
+  };
 
   const handleRegenerateShort = async () => {
     if (!project) return;
@@ -925,7 +944,7 @@ export default function ExplainerStudio() {
       const cur = sceneId === "__new" ? null : scenes[idx];
       const neighbors = [scenes[idx - 1], scenes[sceneId === "__new" ? idx : idx + 1]].filter(Boolean).map((s) => s.narration);
       const sc = await rewriteScene(genInput(), project.videoTitle, instr, cur, neighbors, format);
-      if (cur) setScenes((list) => list.map((s) => (s.id === cur.id ? sc : s)));
+      if (cur) setScenes((list) => list.map((s) => (s.id === cur.id ? carryOverSceneAssets(s, sc) : s)));
       else {
         const at = Math.max(0, currentSceneIdx + 1);
         const chapter = scenes[currentSceneIdx]?.chapter ?? 0;
@@ -1053,6 +1072,13 @@ export default function ExplainerStudio() {
 
   // ---------------- 画像（権利を確認したものだけ・場面ごと） ----------------
   const [images, setImages] = useState([]);
+  // [背景の復元] 背景が外れた場面のうち、加工した背景（poly-bg-／blur-bg-＋場面id）が画像ライブラリに残っているもの
+  const bgRecover = useMemo(() => recoverableBackgrounds(scenes || [], images || []), [scenes, images]);
+  const [bgRecoverHidden, setBgRecoverHidden] = useState("");
+  const restoreBackgrounds = () => {
+    const m = new Map(bgRecover.map((x) => [x.sceneId, x.imageId]));
+    setScenes((list) => list.map((s) => (!s.bgImageId && m.has(s.id) ? { ...s, bgImageId: m.get(s.id) } : s)));
+  };
   const refreshImages = () => listImages().then(setImages).catch(() => {});
   const imageCreditOf = (id) => images.find((im) => im.id === id)?.credit || null;
   // [Web画像検索] ネット上の画像（スクショ）を、ポリゴン風・ボカシに加工しないまま使っているか
@@ -2590,6 +2616,20 @@ export default function ExplainerStudio() {
                     <button onClick={() => { setAiOpenId((v) => (v === "__new" ? null : "__new")); setAiText(""); setAiError(""); }} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1" style={btn()}><Plus size={10} /> 場面をAIで追加</button>
                   </div>
                 }>
+                  {canUndoBulk && !bulkAiBusy && (
+                    <div className="mb-1.5 px-2 py-1 rounded flex items-center gap-1.5 text-[10px]" style={{ background: C.panel2, border: `1px solid ${C.borderSoft}`, color: C.textMuted }}>
+                      <span className="flex-1">一括修正（「{(bulkUndo.instruction || "").slice(0, 30)}」）を適用しました。</span>
+                      <button onClick={undoBulkAi} className="px-1.5 py-0.5 rounded flex items-center gap-1" style={btn()}><RotateCcw size={10} />一括修正を元に戻す</button>
+                      <button onClick={() => saveBulkUndo(null)} title="この表示を閉じる（元に戻せなくなります）" style={{ background: "none", border: "none", color: C.textDim, cursor: "pointer", padding: 0 }}><X size={11} /></button>
+                    </div>
+                  )}
+                  {bgRecover.length > 0 && bgRecoverHidden !== projectKeyOf(project) && (
+                    <div className="mb-1.5 px-2 py-1 rounded flex items-center gap-1.5 text-[10px]" style={{ background: C.panel2, border: `1px solid ${C.amber}`, color: C.text }}>
+                      <span className="flex-1">背景が外れている{bgRecover.length}場面に、以前ポリゴン風・ボカシに加工した背景が画像ライブラリに残っています。加工していない背景は、各場面の「背景の挿入」→「ライブラリ」から選び直せます（画像は消えていません）。</span>
+                      <button onClick={restoreBackgrounds} className="px-1.5 py-0.5 rounded flex items-center gap-1 shrink-0" style={btn("primary")}><RotateCcw size={10} />{bgRecover.length}場面の背景を戻す</button>
+                      <button onClick={() => setBgRecoverHidden(projectKeyOf(project))} title="戻さない（この表示を閉じる）" style={{ background: "none", border: "none", color: C.textDim, cursor: "pointer", padding: 0 }}><X size={11} /></button>
+                    </div>
+                  )}
                   {bulkAiOpen && (
                     <div className="mb-1.5 p-2 rounded flex flex-col gap-1.5" style={{ background: C.panel2, border: `1px solid ${C.borderSoft}` }}>
                       <div className="flex items-center gap-1.5">

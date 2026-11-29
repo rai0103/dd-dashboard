@@ -463,3 +463,38 @@ export function applyGlossary<T extends ExplainerScene>(scenes: T[], glossary: G
   }
   return out;
 }
+
+/**
+ * AIで場面を書き直したとき（1場面の作り直し・全体の一括修正・言い換え）、制作者が場面に付けた画像・背景・見せ方などは
+ * AIの返答に含まれないので、書き直す前の場面から引き継ぐ。
+ * 画像に差し替えた場面（visual.kind が image）は、AIが別の図解を返しても画像の場面のままにする（強調のひとことだけ新しくする）。
+ */
+export function carryOverSceneAssets(current: ExplainerScene, next: ExplainerScene): ExplainerScene {
+  const out: ExplainerScene = { ...next, id: current.id, chapter: current.chapter, imageId: current.imageId ?? null };
+  if (current.imageFit !== undefined) out.imageFit = current.imageFit;
+  if (current.bgImageId) out.bgImageId = current.bgImageId;
+  if (current.bgFit !== undefined) out.bgFit = current.bgFit;
+  if (current.bgOpacity !== undefined) out.bgOpacity = current.bgOpacity;
+  if (current.preImage) out.preImage = current.preImage;
+  if (current.fixedKey) out.fixedKey = current.fixedKey;
+  if (current.visual?.kind === 'image' && current.imageId) {
+    out.visual = { ...current.visual, emphasis: (next.visual?.kind === 'image' ? next.visual.emphasis : '') || current.visual.emphasis };
+  }
+  return out;
+}
+
+/**
+ * 背景の復元：画像ライブラリに残っている「加工した背景」（ファイル名が poly-bg-<場面id>-<時刻> / blur-bg-<場面id>-<時刻>）を、
+ * 背景が外れている同じidの場面に戻す組み合わせを返す（同じ場面に複数あれば一番新しいもの）。
+ */
+export function recoverableBackgrounds(scenes: Pick<ExplainerScene, 'id' | 'bgImageId'>[], images: { id: string; name?: string; createdAt?: number }[]): { sceneId: string; imageId: string }[] {
+  const latest = new Map<string, { id: string; t: number }>();
+  for (const im of images) {
+    const m = /^(?:poly|blur)-bg-(.+)-(\d{10,})\.[a-z]+$/i.exec(im.name || '');
+    if (!m) continue;
+    const t = Number(m[2]) || im.createdAt || 0;
+    const prev = latest.get(m[1]);
+    if (!prev || t > prev.t) latest.set(m[1], { id: im.id, t });
+  }
+  return scenes.filter((s) => !s.bgImageId && latest.has(s.id)).map((s) => ({ sceneId: s.id, imageId: latest.get(s.id)!.id }));
+}

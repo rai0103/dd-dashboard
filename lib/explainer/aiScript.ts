@@ -7,7 +7,7 @@ import { DD_CATEGORY_GUIDE } from '../ddCategory';
 import { readingPromptLine, learnFromReadingEdit, type ReadingEntry } from './readingDict';
 import { findProperNouns } from './properNouns';
 import type { ChapterPlan, ExplainerProject, ExplainerScene, GlossTerm, SourceNote, StockCatalog, YoutubeMeta } from './types';
-import { assembleLong, normalizeScene, sanitizeReading, fixBannedWording, stripRefMarks, stripRefMarksReading, applyGlossary, glossPrefix } from './scriptModel';
+import { assembleLong, carryOverSceneAssets, normalizeScene, sanitizeReading, fixBannedWording, stripRefMarks, stripRefMarksReading, applyGlossary, glossPrefix } from './scriptModel';
 import { resolveYearCompareItems, resolveCatalogKey } from './stockCatalog';
 
 /**
@@ -889,7 +889,8 @@ export async function rewriteScene(inp: GenerateInput, videoTitle: string, instr
   const raw = Array.isArray(r?.scenes) ? r.scenes[0] : null;
   if (!raw) throw new Error('AIから場面が返りませんでした。');
   const sc = guardFor(inp)(normalizeScene(applyStockDataKeysToScene(raw, inp.stockCatalog), current?.chapter ?? 0));
-  return current ? { ...sc, id: current.id, chapter: current.chapter, imageId: current.imageId ?? null } : sc;
+  // 画像・背景・見せ方などはAIの返答に含まれないので、書き直す前の場面から引き継ぐ（一括修正で背景が外れていた不具合の修正）
+  return current ? carryOverSceneAssets(current, sc) : sc;
 }
 
 const NARRATION_SCHEMA = {
