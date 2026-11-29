@@ -10,6 +10,24 @@ import type { ChapterPlan, ExplainerProject, ExplainerScene, GlossTerm, SourceNo
 import { assembleLong, normalizeScene, sanitizeReading, fixBannedWording, stripRefMarks, stripRefMarksReading, applyGlossary, glossPrefix } from './scriptModel';
 import { resolveYearCompareItems, resolveCatalogKey } from './stockCatalog';
 
+/**
+ * ラベル（動画の冒頭・タイトルの【】に出す短い言葉）の候補。分数（○分で解説）は使わない（実際の長さは読み上げで変わるため）。
+ * ニュースは、直近（今日〜2日以内）の出来事・発表を扱うなら「速報解説」、それ以外は「話題を解説」。
+ */
+export const KICKER_OPTIONS: Record<string, string[]> = {
+  news: ['話題を解説', '速報解説'],
+  keyword: ['用語を解説'],
+  stock: ['株価を解説'],
+  sp500: ['S&P500を解説'],
+};
+export function defaultKicker(mode: string): string { return (KICKER_OPTIONS[mode] ?? ['話題を解説'])[0]; }
+/** AIが選んだラベルを候補に合わせる（候補に無ければ、その種類の既定のラベル） */
+export function normalizeKicker(mode: string, kicker: string): string {
+  const opts = KICKER_OPTIONS[mode] ?? [];
+  const k = String(kicker || '').trim();
+  return opts.includes(k) ? k : defaultKicker(mode);
+}
+
 export interface GenerateInput {
   topic: string;
   mode: 'news' | 'stock' | 'sp500' | 'keyword' | 'weekly';
@@ -380,7 +398,7 @@ export async function generateOutline(inp: GenerateInput, signal?: AbortSignal):
     fixedBody
       ? `- 本編の中心はアプリが挿入するデータ章なので、あなたが作る role=body の章は0〜1章だけ（データ章の結果を総合して読み解く・注意点。データ章と同じ内容を繰り返さない）。各章の sceneCount の合計は${sceneTotal}以下にする。`
       : `- 本編の章は${inp.targetMinutes <= 5 ? '3〜4' : '3〜6'}章。各章の sceneCount の合計は${sceneTotal}以下にする。`,
-    '- kicker には分数（○分でわかる 等）を入れない（実際の長さは読み上げで変わるため）。例：ニュース解説、やさしく解説。',
+    `- kicker は次から1つ選ぶ（分数は入れない）：${(KICKER_OPTIONS[inp.mode] ?? ['話題を解説']).join('／')}。${inp.mode === 'news' ? `ニュースは、今日（${inp.today}）〜2日以内に起きた出来事・発表を扱うなら「速報解説」、それ以外は「話題を解説」。` : ''}`,
     fixedBody
       ? '- chapters は、最初に role=intro（動画タイトル＋この動画でわかること、場面2個）、必要なら role=body を1章、最後に role=outro（まとめ＋締め、場面2〜3個）。'
       : '- chapters は、最初に role=intro（つかみ＋この動画でわかること、場面2〜3個）、次に role=body の本編を3〜6章、最後に role=outro（まとめ＋締め、場面2〜3個）。',
@@ -404,7 +422,7 @@ export async function generateOutline(inp: GenerateInput, signal?: AbortSignal):
       type: 'object',
       properties: {
         videoTitle: { type: 'string' },
-        kicker: { type: 'string', description: '冒頭に出す短いラベル（分数は入れない。例：ニュース解説、やさしく解説）' },
+        kicker: { type: 'string', description: '冒頭に出す短いラベル（指示された候補から1つ。分数は入れない）' },
         chapters: {
           type: 'array',
           items: {
@@ -445,7 +463,7 @@ export async function generateOutline(inp: GenerateInput, signal?: AbortSignal):
   const fixYears = (t: string) => (inp.dataYears ? t.replace(/数十年/g, `${inp.dataYears}年`) : t);
   return {
     videoTitle: fixYears(String(r?.videoTitle || inp.topic)),
-    kicker: String(r?.kicker || (inp.mode === 'news' ? 'ニュース解説' : inp.mode === 'weekly' ? '週次レポート' : 'キーワード解説')),
+    kicker: normalizeKicker(inp.mode, String(r?.kicker || '')),
     chapters,
     youtube: {
       title: fixYears(String(y.title || r?.videoTitle || inp.topic)), description: fixYears(String(y.description || '')),

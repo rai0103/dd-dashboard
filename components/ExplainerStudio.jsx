@@ -26,7 +26,7 @@ import { listBackgrounds, saveBackground, deleteBackground } from "@/lib/videoBa
 import { listAvatars, saveAvatar, deleteAvatar, newAvatar, MAX_CLIPS } from "@/lib/videoAvatarLibrary";
 import { VideoAvatar } from "@/lib/videoAvatarRender";
 import { ExplainerRenderer, RENDER_SIZE, VISUAL_SIZE } from "@/lib/explainer/renderer";
-import { generateProject, generateShort, rewriteScene, rewriteNarration, applyLearnedEdit, updateReadingForEdit, extractReadingFixes, extractImageSearchNames, planSceneImages, matchRequiredImages, CHARS_PER_MIN } from "@/lib/explainer/aiScript";
+import { generateProject, generateShort, rewriteScene, rewriteNarration, applyLearnedEdit, updateReadingForEdit, extractReadingFixes, extractImageSearchNames, normalizeKicker, defaultKicker, planSceneImages, matchRequiredImages, CHARS_PER_MIN } from "@/lib/explainer/aiScript";
 import { pickImageScenes, splitFreeAi, canHaveImage, spreadPick } from "@/lib/explainer/autoImages";
 import { AiClientError } from "@/lib/explainer/aiClient";
 import { referenceBlocks, referenceTexts, fetchUrlReference, fileToBase64, newRefId, refLabel, requiredRefNotes, MAX_PDF_BYTES } from "@/lib/explainer/references";
@@ -77,9 +77,10 @@ const fixedKeyOf = (sc) => sc.fixedKey || (FIXED_TITLES.has(sc.title) ? `fixed:$
 // 取り込み元のページのConsoleで実行する1行：localStorageの中から「登録した声」の形の配列を探してクリップボードにコピーする
 const PRESET_EXPORT_SNIPPET = `copy(JSON.stringify(Object.keys(localStorage).flatMap(k=>{try{const v=JSON.parse(localStorage.getItem(k));return Array.isArray(v)&&v.length&&v.every(p=>p&&typeof p.name==='string'&&typeof p.voice==='string')?v:[]}catch(e){return[]}})))`;
 const LENGTH_OPTIONS = [3, 4, 5, 6, 7, 8];
-// 長尺の長さ（分）を選んだら、ラベル（kicker）に自動で入れる文言。あとから自由に書き換えられる（変更後はこのパターンに一致しなくなるので自動更新の対象から外れる）
-const autoKickerFor = (minutes) => `${minutes}分で解説`;
-const KICKER_AUTO_RE = /^\d+分で解説$/;
+// ラベル（kicker）：分数（○分で解説）は使わず、動画の種類から自動で入れる（話題を解説・速報解説・用語を解説 等。
+// lib/explainer/aiScript.ts の KICKER_OPTIONS）。あとから自由に書き換えられる。
+// 以前の「○分で解説」のラベルは、台本を開いたときに種類に合わせたラベルへ置き換える
+const OLD_KICKER_RE = /^\d+分で解説$/;
 const PROJECT_KEY = "explainer-project-v1";
 const INPUT_KEY = "explainer-input-v1";
 // 長尺動画作成（DDDashboard.jsx）と同じキー：スライダーのロック値を共有する
@@ -459,6 +460,7 @@ export default function ExplainerStudio() {
     try {
       const v = JSON.parse(localStorage.getItem(PROJECT_KEY) || "null");
       if (!v || v.version !== 1) return null;
+      if (OLD_KICKER_RE.test((v.kicker || "").trim())) v.kicker = defaultKicker(v.mode);
       // 「参考資料を動画に入れる」がオフなら、以前の台本に入っている参考資料の場面を外す
       if (localStorage.getItem("explainer-sources-in-video-v1") !== "1") v.longScenes = v.longScenes.filter((s) => s.visual.kind !== "sources");
       return v;
@@ -781,8 +783,8 @@ export default function ExplainerStudio() {
         }));
         toApply.forEach(({ i }, k) => { if (results[k]) longScenes[i] = { ...longScenes[i], narration: results[k].narration, reading: results[k].reading, readingStale: false }; });
       }
-      // ラベル（kicker）は、選んだ長尺の長さから自動で入れる（例：5分で解説）。生成後も自由に書き換えられる
-      p = { ...p, longScenes, shortScenes: S.scenes, kicker: autoKickerFor(minutes) };
+      // ラベル（kicker）は、動画の種類と内容からAIが候補（話題を解説・速報解説・用語を解説 等）を選ぶ。生成後も自由に書き換えられる
+      p = { ...p, longScenes, shortScenes: S.scenes, kicker: normalizeKicker(mode, p.kicker) };
       setProject(p); setFormat("long"); setInputOpen(false); setSeekPos(0);
       // 手動で作った動画のテーマも記録する（夜間の自動生成で同じ話題を選ばないように。自動ドラフトの実行中は、そちらで記録する）
       if ((mode === "news" || mode === "keyword") && new URLSearchParams(window.location.search).get("autodraft") !== "1") {
@@ -1724,7 +1726,7 @@ export default function ExplainerStudio() {
     const thumb = safeFileName(y.thumbnailText || project.videoTitle);
     const isShort = fmt === "short";
     // ファイル名・動画名称は「ラベル＋タイトル」（ラベルを先に、【】で囲んで表示）。
-    // 例：【3分で解説】米国の中間選挙ってなに？…　／　ショートはラベルの概念が無いので付けない。
+    // 例：【話題を解説】米国の中間選挙ってなに？…　／　ショートはラベルの概念が無いので付けない。
     const rawTitle = isShort ? (y.shortTitle || y.title) : y.title;
     const kicker = (project.kicker || "").trim();
     const title = !isShort && kicker ? `【${kicker}】${rawTitle}` : rawTitle;
@@ -2233,13 +2235,9 @@ export default function ExplainerStudio() {
   const fitPredicted = useMemo(() => (fitRate != null ? predictTotalSec(scenes, fitRate, narrMeasure) : null), [fitRate, scenes, narrMeasure]);
   const applyRate = (r) => { const v = Math.round(r * 100) / 100; setRate(v); updateLocked("rate", v); setActivePresetId(null); };
   const measureNow = async () => { if (isPlayingRef.current) handlePause(); setMeasuring(true); try { await prepareAudio(); } finally { setMeasuring(false); } };
-  // 「長尺の長さ」を変えたら、ラベルが自動入力のパターン（{n}分で解説）のままなら新しい長さに合わせて更新する
-  // （手で書き換え済みのラベルは上書きしない）
+  // 「長尺の長さ」を変えても、ラベルは変えない（ラベルに分数は入れないため）
   const handleTargetMinutesChange = (minutes) => {
-    setProject((p) => {
-      const nextKicker = KICKER_AUTO_RE.test((p.kicker || "").trim()) ? autoKickerFor(minutes) : p.kicker;
-      return { ...p, targetMinutes: minutes, kicker: nextKicker };
-    });
+    setProject((p) => ({ ...p, targetMinutes: minutes }));
   };
   const SpeedGuide = () => {
     if (!project || !scenes.length) return null;
