@@ -351,6 +351,7 @@ export async function parseInvestmentExcel(arrayBuffer: ArrayBuffer, fileName: s
     errors.push(`シート「${TOTAL_METRICS_SHEET}」が空のため、パフォーマンス指標（TWR/XIRR）を読み込めませんでした。`);
   }
 
+  errors.push(...excelSanityWarnings(series, accountSeries, totalMetrics));
   return { series, planSeries, beginnerTrial, accountSeries, accountRecentChange, monthlySeries, totalMetrics, errors, sourceFileName: fileName, parsedAt: new Date().toISOString() };
 }
 
@@ -598,4 +599,39 @@ export function fxImpact(usdAssetsJpy: number, rates: ReturnType<typeof latestUs
   if (!rates.latest || !(rates.latest.rate > 0) || !(usdAssetsJpy > 0)) return { perYen: null, month: null };
   const usd = usdAssetsJpy / rates.latest.rate;
   return { perYen: usd, month: rates.prev ? usd * (rates.latest.rate - rates.prev.rate) : null };
+}
+
+const slashDate = (d: string) => d.replace(/^(\d{4})-(\d{2})-(\d{2})$/, (_, y, m, dd) => `${y}/${Number(m)}/${Number(dd)}`);
+/**
+ * 取り込んだExcelの「入力漏れ・数式のずれ」の確認（プレビューに注意として出す）。
+ * ①最新の列の各口座の残高が前の列とまったく同じ（コピーした列の値がまだ書き換えられていない）
+ * ②「TOTAL指標」シートの最新日が Sheet1 の最新日より前（TWR・XIRRなどが古い日付の値のまま）
+ * ③これまで値のあった「利回（年）」が最新の列で0（数式が TOTAL指標 シートの空の列を参照している）
+ */
+export function excelSanityWarnings(series: InvestmentSeriesPoint[], accountSeries: InvestmentAccountPoint[], totalMetrics: TotalMetrics | null): string[] {
+  const out: string[] = [];
+  const pts = accountSeries.filter((p) => Object.values(p.accounts || {}).some((v) => v != null && v !== 0));
+  if (pts.length >= 2) {
+    const a = pts[pts.length - 2], b = pts[pts.length - 1];
+    const keys = Object.keys(b.accounts).filter((k) => b.accounts[k] != null && b.accounts[k] !== 0);
+    if (keys.length >= 2 && keys.every((k) => a.accounts[k] === b.accounts[k])) {
+      out.push(`最新の列（${slashDate(b.date)}）の各口座の残高が、前の列（${slashDate(a.date)}）とまったく同じです。${slashDate(b.date)}の残高がまだ入力されていない可能性があります（このままでは総資産・損益が前月と同じ値で保存され、ダッシュボードの表示は変わりません）。`);
+    }
+  }
+  const latest = series.length ? series[series.length - 1].date : null;
+  const tmDate = totalMetrics?.summary?.latestDate ?? null;
+  if (latest && tmDate && tmDate < latest) {
+    out.push(`「${TOTAL_METRICS_SHEET}」シートの最新日（${slashDate(tmDate)}）が、Sheet1の最新日（${slashDate(latest)}）より前です。TWR・XIRR・トータル損益は${slashDate(tmDate)}時点の値になります（${TOTAL_METRICS_SHEET}シートに${slashDate(latest)}の列を追加してください）。`);
+  }
+  const hadYield = series.some((p) => (p.realizedYield ?? 0) !== 0 || (p.totalYield ?? 0) !== 0);
+  const zeroTail: string[] = [];
+  for (let i = series.length - 1; i >= 0; i--) {
+    const p = series[i];
+    if (p.totalAssets == null) continue;
+    if (p.realizedYield === 0 && p.totalYield === 0) zeroTail.unshift(p.date); else break;
+  }
+  if (hadYield && zeroTail.length) {
+    out.push(`Sheet1の「利回（年）」が${zeroTail.map(slashDate).join('・')}で0になっています。その列の数式が「${TOTAL_METRICS_SHEET}」シートの空の列を参照している可能性があります（同じ参照を使う「元本」「リターン（売却益+配当）」の値もずれます）。`);
+  }
+  return out;
 }
