@@ -40,3 +40,19 @@ test("取り込み時の確認：最新の列が前の列と同じ・TOTAL指標
   // 正常なら何も出さない
   assert.deepEqual(excelSanityWarnings([s("2026-10-31", 20), s("2026-11-30", 21)], [acc("2026-10-31", 10), acc("2026-11-30", 11)], { ...tm, summary: { latestDate: "2026-11-30" } }), []);
 });
+
+test("表示期間：開始年の前年末を起点にし、TWR指数を起点=1.0に置き直す", async () => {
+  const { performanceWindow, rebaseTwrIndex, periodTwr } = await import("./investmentPerformance.ts");
+  const dates = ["2018-12-31", "2019-12-31", "2020-06-30", "2020-12-31", "2021-12-31", "2022-12-31"];
+  const w = performanceWindow(dates, 2021, null);
+  assert.equal(w.baseDate, "2020-12-31"); assert.equal(w.endDate, "2022-12-31"); assert.equal(w.isFull, false);
+  assert.deepEqual(dates.filter(w.includes), ["2020-12-31", "2021-12-31", "2022-12-31"]);
+  const w2 = performanceWindow(dates, 2019, 2020);
+  assert.equal(w2.baseDate, "2018-12-31"); assert.equal(w2.endDate, "2020-12-31");
+  assert.ok(performanceWindow(dates, null, null).isFull);
+  assert.equal(performanceWindow(dates, 2018, 2022).baseDate, "2018-12-31");
+  const pts = [{ date: "2020-12-31", twrIndex: 2 }, { date: "2021-12-31", twrIndex: 3 }, { date: "2022-12-31", twrIndex: 4.5 }];
+  assert.deepEqual(rebaseTwrIndex(pts, "2020-12-31").map((p) => p.twrIndex), [1, 1.5, 2.25]);
+  const t = periodTwr(pts, "2020-12-31", "2022-12-31")!;
+  assert.ok(Math.abs(t.cumulative - 1.25) < 1e-9); assert.ok(Math.abs(t.annual! - 0.5) < 1e-3);
+});

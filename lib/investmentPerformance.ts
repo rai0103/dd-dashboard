@@ -447,7 +447,8 @@ export interface DcaBenchmarkResult {
 // 日付は不規則な間隔のため、各拠出・評価時点の価格は直近の取引日（対象日以前で最も新しい日）の価格を使う。
 // 市場価格データが投資収支の開始日まで遡れない場合は、データが存在する範囲のみでシミュレーションし、
 // truncated:trueで呼び出し側に伝える（UI側でその旨を明記する）。
-export function simulateDcaBenchmark(series: InvestmentSeriesPoint[], FULL: { date: Date; price: number }[]): DcaBenchmarkResult | null {
+// initialValue を渡すと、最初の時点の拠出額を「その時点の総資産」にする（期間の途中から比べるとき、実績と同じ額から始めるため）。
+export function simulateDcaBenchmark(series: InvestmentSeriesPoint[], FULL: { date: Date; price: number }[], initialValue: number | null = null): DcaBenchmarkResult | null {
   const valid = series.filter((p) => p.principal !== null).map((p) => ({ date: parseIsoDate(p.date), principal: p.principal as number }));
   if (!valid.length || !FULL.length) return null;
   const truncated = FULL[0].date > valid[0].date;
@@ -459,7 +460,7 @@ export function simulateDcaBenchmark(series: InvestmentSeriesPoint[], FULL: { da
   for (let i = 0; i < included.length; i++) {
     const p = included[i];
     // 元本は通常減少しないが、万一減った場合はマイナス拠出（売却シミュレーション）とはせず0円拠出として扱う。
-    const contribution = i === 0 ? p.principal : Math.max(0, p.principal - included[i - 1].principal);
+    const contribution = i === 0 ? (initialValue != null && initialValue > 0 ? initialValue : p.principal) : Math.max(0, p.principal - included[i - 1].principal);
     const price = nearestPriceOnOrBefore(FULL, p.date);
     if (price !== null && price > 0 && contribution > 0) units += contribution / price;
     points.push({ date: ymd(p.date), simulatedValue: price !== null ? Math.round(units * price) : null });
@@ -634,4 +635,63 @@ export function excelSanityWarnings(series: InvestmentSeriesPoint[], accountSeri
     out.push(`Sheet1の「利回（年）」が${zeroTail.map(slashDate).join('・')}で0になっています。その列の数式が「${TOTAL_METRICS_SHEET}」シートの空の列を参照している可能性があります（同じ参照を使う「元本」「リターン（売却益+配当）」の値もずれます）。`);
   }
   return out;
+}
+
+// ---- 実績パフォーマンスの表示期間（開始年〜終了年） ----
+export interface PerformanceWindow {
+  /** 期間の起点（開始年の前年末に当たる、開始年より前の最後のデータ日。無ければ期間内の最初のデータ日） */
+  baseDate: string | null;
+  /** 期間の最後のデータ日 */
+  endDate: string | null;
+  /** 起点〜終了年末に入るか */
+  includes: (date: string) => boolean;
+  /** 全期間（開始年が最初の年・終了年が最後の年）か */
+  isFull: boolean;
+  /** 実際に使う開始年・終了年（データの範囲に収めたもの） */
+  startYear: number | null;
+  endYear: number | null;
+}
+/**
+ * 表示期間を決める。開始年の成績も見えるよう、起点は「開始年の前年末（開始年より前の最後のデータ日）」にする。
+ * 例：2021年から → 2020/12/31 を起点（=1.0）に、2021年以降を描く。
+ */
+export function performanceWindow(dates: string[], startYear: number | null, endYear: number | null): PerformanceWindow {
+  const sorted = dates.filter(Boolean).slice().sort();
+  if (!sorted.length) return { baseDate: null, endDate: null, includes: () => false, isFull: true, startYear: null, endYear: null };
+  const firstYear = Number(sorted[0].slice(0, 4)), lastYear = Number(sorted[sorted.length - 1].slice(0, 4));
+  const sy = startYear != null && startYear > firstYear ? Math.min(startYear, lastYear) : firstYear;
+  const ey = endYear != null && endYear < lastYear ? Math.max(endYear, sy) : lastYear;
+  const from = `${sy}-01-01`, to = `${ey}-12-31`;
+  const before = sorted.filter((d) => d < from);
+  const baseDate = before.length ? before[before.length - 1] : (sorted.find((d) => d >= from && d <= to) ?? null);
+  const inRange = sorted.filter((d) => d >= (baseDate ?? from) && d <= to);
+  return {
+    baseDate,
+    endDate: inRange.length ? inRange[inRange.length - 1] : null,
+    includes: (d: string) => !!baseDate && d >= baseDate && d <= to,
+    isFull: sy === firstYear && ey === lastYear,
+    startYear: sy, endYear: ey,
+  };
+}
+/** TWR指数を起点=1.0に置き直す（起点に値が無ければそのまま） */
+export function rebaseTwrIndex<T extends { date: string; twrIndex: number | null }>(points: T[], baseDate: string | null): T[] {
+  const base = (baseDate ? lastTwrOnOrBefore(points, baseDate)?.twrIndex : null) ?? points.find((p) => p.twrIndex != null)?.twrIndex ?? null;
+  if (!base) return points;
+  return points.map((p) => ({ ...p, twrIndex: p.twrIndex != null ? p.twrIndex / base : null }));
+}
+/** 期間のTWR（累積・年率）。起点と終点のTWR指数の比から求める */
+// TWR指数のある、指定日以前で最後の点（TOTAL指標シートの最新日がSheet1より前のときなど、日付がずれていても使えるように）
+function lastTwrOnOrBefore<T extends { date: string; twrIndex: number | null }>(points: T[], date: string): T | null {
+  let out: T | null = null;
+  for (const p of points) if (p.date <= date && p.twrIndex != null && (!out || p.date >= out.date)) out = p;
+  return out;
+}
+export function periodTwr(points: { date: string; twrIndex: number | null }[], baseDate: string | null, endDate: string | null): { cumulative: number; annual: number | null; years: number; from: string; to: string } | null {
+  if (!baseDate || !endDate) return null;
+  const pa = lastTwrOnOrBefore(points, baseDate), pb = lastTwrOnOrBefore(points, endDate);
+  const a = pa?.twrIndex, b = pb?.twrIndex;
+  if (!pa || !pb || !a || !b || pb.date <= pa.date) return null;
+  const years = (parseIsoDate(pb.date).getTime() - parseIsoDate(pa.date).getTime()) / (365.25 * 86400000);
+  const cumulative = b / a - 1;
+  return { cumulative, annual: years >= 0.5 ? Math.pow(b / a, 1 / years) - 1 : null, years, from: pa.date, to: pb.date };
 }

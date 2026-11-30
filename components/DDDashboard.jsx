@@ -14,7 +14,7 @@ import RsiTriggerPanel, { rsiBadge } from "@/components/RsiTriggerPanel";
 import { Film, TrendingDown, TrendingUp, AlertTriangle, Info, ChevronRight, Clock, X, Upload, Download, RefreshCw, Database, Trash2, Zap, Copy, FileText, Activity, Layers, ListChecks, Smartphone, Monitor, Wallet, Gauge, Clapperboard, BarChart3, Play, Pause, Square, GripVertical, Camera, MessageSquare, Lock, Unlock, Pencil } from "lucide-react";
 import { storage } from "@/lib/storage";
 import { pullSyncAndApply, pushSyncNow, scheduleSyncPush, getLastSyncedAt, onSyncMergedFromRemote } from "@/lib/sync";
-import { parseInvestmentExcel, computeOwnAssetDrawdown, computeBenchmarkCAGR, latestUsdJpyRates, fxImpact, simulateDcaBenchmark, simulateMonthlyRebasedBenchmark, accountChanges, resolveBeginnerTrial, trialAxis } from "@/lib/investmentPerformance";
+import { parseInvestmentExcel, computeOwnAssetDrawdown, computeBenchmarkCAGR, latestUsdJpyRates, fxImpact, simulateDcaBenchmark, performanceWindow, rebaseTwrIndex, periodTwr, simulateMonthlyRebasedBenchmark, accountChanges, resolveBeginnerTrial, trialAxis } from "@/lib/investmentPerformance";
 import { computeRealHoldingsRanking } from "@/lib/realHoldingsRanking";
 import { formatPct, calendarYearPrincipalChanges, calendarYearPriceTwr, calendarYearTwrMdd } from "@/lib/totalMetrics";
 import { fxExposureOf } from "@/lib/fxExposure";
@@ -8202,8 +8202,8 @@ function TotalMetricsCards({ tm }) {
 // 暦年別リターン（TWR）の表。年 → 元本投入 → 年間リターン（TWR）→ 年間損益 → VOO（比較用）。
 // 元本投入＝TOTAL指標の累計純入金の年末時点の前年差、VOO＝VOO換算系列（旧SP500データ統合済み）の暦年TWR。
 // 最新年のVOOはポートフォリオの最新日（YTD）までで揃える。
-function CalendarYearTable({ tm, benchmark = [] }) {
-  const years = tm?.calendarYears;
+function CalendarYearTable({ tm, benchmark = [], startYear = null, endYear = null }) {
+  const years = useMemo(() => (tm?.calendarYears ?? []).filter((y) => (startYear == null || y.year >= startYear) && (endYear == null || y.year <= endYear)), [tm, startYear, endYear]);
   const yearList = useMemo(() => (years ?? []).map((y) => y.year), [years]);
   const deposits = useMemo(() => calendarYearPrincipalChanges(tm?.series ?? [], yearList), [tm, yearList]);
   const endIso = tm?.summary?.latestDate ?? tm?.series?.[tm.series.length - 1]?.date ?? null;
@@ -8246,14 +8246,14 @@ function CalendarYearTable({ tm, benchmark = [] }) {
   );
 }
 // 総資産・元本（累計純入金）の推移（左軸）と、TWR指数（開始=1.0、右軸）。TWR指数は入金の影響を除いた運用成績の基準線。
-function TotalMetricsChart({ series }) {
+function TotalMetricsChart({ series, twrLabel = "TWR指数（開始=1.0・右軸）" }) {
   const data = series.filter((p) => p.totalAssets != null || p.principal != null);
   if (!data.length) return <div className="text-xs" style={{ color: C.textDim }}>時系列のデータがありません。</div>;
   // 凡例（③ベンチマーク比較と同じ線見本の形式）。TWR指数は点線・右軸。
   const legend = [
     { label: "総資産", color: C.teal, style: { height: 2, background: C.teal } },
     { label: "元本（累計純入金）", color: C.amber, style: { height: 2, background: C.amber } },
-    { label: "TWR指数（開始=1.0・右軸）", color: C.violet, style: { borderTop: `2px dashed ${C.violet}` } },
+    { label: twrLabel, color: C.violet, style: { borderTop: `2px dashed ${C.violet}` } },
   ];
   return (
     <>
@@ -8404,7 +8404,26 @@ function TradeRankingSection({ history, onSave, onReset }) {
 }
 function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdingsAsOf = {}, brokerHoldingHistory = {}, brokerSummaries = {}, onOpenUpload, onReset, tradeHistory = null, onSaveTradeHistory, onResetTradeHistory }) {
   const yen = (v) => (v == null ? "—" : `¥${Math.round(v).toLocaleString()}`);
-  const series = data?.series ?? [];
+  const allSeries = data?.series ?? [];
+  // [表示期間] グラフ・表の開始年／終了年（ブラウザに覚えておく）。起点は開始年の前年末（その年の成績も見えるように）
+  const RANGE_KEY = "investment-performance-range-v1";
+  const [range, setRange] = useState({ start: null, end: null });
+  useEffect(() => { try { const v = JSON.parse(localStorage.getItem(RANGE_KEY) || "null"); if (v && typeof v === "object") setRange({ start: v.start ?? null, end: v.end ?? null }); } catch (e) { /* 無視 */ } }, []);
+  const updateRange = (next) => { setRange(next); try { localStorage.setItem(RANGE_KEY, JSON.stringify(next)); } catch (e) { /* 無視 */ } };
+  const yearOptions = useMemo(() => {
+    const ys = allSeries.filter((p) => p.totalAssets != null).map((p) => Number(p.date.slice(0, 4)));
+    if (!ys.length) return [];
+    const out = []; for (let y = Math.min(...ys); y <= Math.max(...ys); y++) out.push(y); return out;
+  }, [allSeries]);
+  const win = useMemo(() => performanceWindow(allSeries.filter((p) => p.totalAssets != null).map((p) => p.date), range.start, range.end), [allSeries, range]);
+  const series = useMemo(() => (win.isFull ? allSeries : allSeries.filter((p) => win.includes(p.date))), [allSeries, win]);
+  const tmView = useMemo(() => {
+    const tm = data?.totalMetrics;
+    if (!tm?.series || win.isFull) return tm?.series ?? [];
+    return rebaseTwrIndex(tm.series.filter((p) => win.includes(p.date)), win.baseDate);
+  }, [data, win]);
+  const tmPeriod = useMemo(() => (win.isFull ? null : periodTwr(data?.totalMetrics?.series ?? [], win.baseDate, win.endDate)), [data, win]);
+  const vooPeriod = useMemo(() => (tmPeriod ? computeBenchmarkCAGR(d.FULL, parseDateOnly(tmPeriod.from), parseDateOnly(tmPeriod.to)) : null), [tmPeriod, d.FULL]);
   const latestTotalAssets = lastValidPoint(series, "totalAssets");
   const startDateIso = series[0]?.date, endDateIso = (latestTotalAssets ?? series[series.length - 1])?.date;
   const ownDD = useMemo(() => (series.length ? computeOwnAssetDrawdown(series) : null), [series]);
@@ -8412,8 +8431,9 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
   const qqqCAGR = useMemo(() => (dQqq && startDateIso && endDateIso ? computeBenchmarkCAGR(dQqq.FULL, parseDateOnly(startDateIso), parseDateOnly(endDateIso)) : null), [dQqq, startDateIso, endDateIso]);
   // ③拠出額・タイミングを揃えたSP500/QQQ積立シミュレーション（総資産の絶対額をそのまま指数と比較しても
   // 意味がないため、実際の元本増分を都度その指数へ新規投資したとみなして評価額を再現する）。
-  const spSim = useMemo(() => (series.length ? simulateDcaBenchmark(series, d.FULL) : null), [series, d.FULL]);
-  const qqqSim = useMemo(() => (dQqq && series.length ? simulateDcaBenchmark(series, dQqq.FULL) : null), [dQqq, series]);
+  const simInit = win.isFull ? null : (series[0]?.totalAssets ?? null); // 期間の途中から比べるときは、起点の総資産から始める
+  const spSim = useMemo(() => (series.length ? simulateDcaBenchmark(series, d.FULL, simInit) : null), [series, d.FULL, simInit]);
+  const qqqSim = useMemo(() => (dQqq && series.length ? simulateDcaBenchmark(series, dQqq.FULL, simInit) : null), [dQqq, series, simInit]);
   const [showQqqSim, setShowQqqSim] = useState(true);
   const benchmarkChartData = useMemo(() => {
     const spMap = new Map((spSim?.points ?? []).map((p) => [p.date, p.simulatedValue]));
@@ -8518,7 +8538,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
   return (
     <div className="text-sm" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <div className="text-xs" style={{ color: C.textDim }}>データ最終日: {fmtDateSlash(endDateIso)}（出典: {data.sourceFileName}）</div>
+        <div className="text-xs" style={{ color: C.textDim }}>データ最終日: {fmtDateSlash(lastValidPoint(allSeries, "totalAssets")?.date ?? endDateIso)}（出典: {data.sourceFileName}）</div>
         <div className="flex gap-2">
           <button onClick={onOpenUpload} className="text-xs px-2.5 py-1 rounded" style={{ background: C.panel2, color: C.textMuted, border: `1px solid ${C.borderSoft}`, cursor: "pointer" }}>再アップロード</button>
           <button onClick={onReset} className="text-xs px-2.5 py-1 rounded" style={{ background: C.panel2, color: C.rust, border: `1px solid ${C.borderSoft}`, cursor: "pointer" }}>削除</button>
@@ -8531,6 +8551,28 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
         </div>
       )}
 
+      {yearOptions.length > 1 && (
+        <div className="flex items-center gap-2 flex-wrap text-xs rounded px-3 py-2" style={{ background: C.panel2, border: `1px solid ${C.borderSoft}` }}>
+          <span style={{ color: C.textMuted }}>グラフの期間</span>
+          <select value={win.startYear ?? ""} onChange={(e) => { const s = Number(e.target.value); updateRange({ start: s, end: range.end != null && range.end < s ? s : range.end }); }}
+            className="mono rounded px-1.5 py-0.5" style={{ background: C.panel, color: C.text, border: `1px solid ${C.borderSoft}` }}>
+            {yearOptions.map((y) => <option key={y} value={y}>{y}年</option>)}
+          </select>
+          <span style={{ color: C.textDim }}>〜</span>
+          <select value={win.endYear ?? ""} onChange={(e) => { const v = Number(e.target.value); updateRange({ start: range.start != null && range.start > v ? v : range.start, end: v }); }}
+            className="mono rounded px-1.5 py-0.5" style={{ background: C.panel, color: C.text, border: `1px solid ${C.borderSoft}` }}>
+            {yearOptions.map((y) => <option key={y} value={y}>{y}年{y === yearOptions[yearOptions.length - 1] ? "（最新）" : ""}</option>)}
+          </select>
+          {[["全期間", null], ["直近5年", 4], ["直近3年", 2], ["今年", 0]].map(([label, back]) => {
+            const last = yearOptions[yearOptions.length - 1];
+            const s = back == null ? null : Math.max(yearOptions[0], last - back);
+            const active = back == null ? win.isFull : (win.startYear === s && win.endYear === last && !win.isFull);
+            return <button key={label} onClick={() => updateRange({ start: s, end: null })} className="px-2 py-0.5 rounded" style={{ background: active ? C.teal : C.panel, color: active ? C.bg : C.textMuted, border: `1px solid ${active ? C.teal : C.borderSoft}`, cursor: "pointer", fontWeight: active ? 700 : 400 }}>{label}</button>;
+          })}
+          {!win.isFull && win.baseDate && <span className="text-[10px]" style={{ color: C.textDim }}>起点 {fmtDateSlash(win.baseDate)}（={win.startYear}年の前年末）〜 {fmtDateSlash(win.endDate)}／①グラフ・暦年別リターン・②③に反映</span>}
+        </div>
+      )}
+
       <div>
         <div className="text-xs font-semibold mb-2">① サマリー</div>
         {data.totalMetrics ? (
@@ -8538,11 +8580,18 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
             <TotalMetricsCards tm={data.totalMetrics} />
             <div>
               <div className="text-[11px] mb-1.5" style={{ color: C.textMuted }}>総資産・元本（累計純入金）・TWR指数の推移</div>
-              <TotalMetricsChart series={data.totalMetrics.series} />
+              <TotalMetricsChart series={tmView} twrLabel={win.isFull ? "TWR指数（開始=1.0・右軸）" : `TWR指数（${fmtDateSlash(win.baseDate)}=1.0・右軸）`} />
+              {tmPeriod && (
+                <div className="mono text-[11px] mt-1.5" style={{ color: C.textMuted }}>
+                  選んだ期間（{fmtDateSlash(tmPeriod.from)}〜{fmtDateSlash(tmPeriod.to)}）：累積リターン（TWR） <b style={{ color: pctColor(tmPeriod.cumulative) }}>{formatPct(tmPeriod.cumulative, 1, true)}</b>
+                  {tmPeriod.annual != null && <> ／ 年率 <b style={{ color: pctColor(tmPeriod.annual) }}>{formatPct(tmPeriod.annual, 2)}</b></>}
+                  {vooPeriod != null && <> ／ VOO 年率 <b>{vooPeriod}%</b>（同じ期間の価格）</>}
+                </div>
+              )}
             </div>
             <div>
               <div className="text-[11px] mb-1.5 flex items-center gap-1" style={{ color: C.textMuted }}>暦年別リターン（TWR）<HelpTip text={TWR_HELP} /></div>
-              <CalendarYearTable tm={data.totalMetrics} benchmark={d?.FULL} />
+              <CalendarYearTable tm={data.totalMetrics} benchmark={d?.FULL} startYear={win.isFull ? null : win.startYear} endYear={win.isFull ? null : win.endYear} />
             </div>
           </div>
         ) : (
@@ -8564,7 +8613,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
       </div>
 
       <div>
-        <div className="text-xs font-semibold mb-2">② 自己資産の最大DD分析</div>
+        <div className="text-xs font-semibold mb-2">② 自己資産の最大DD分析{!win.isFull && `（${fmtDateSlash(win.baseDate)} 〜 ${fmtDateSlash(win.endDate)}）`}</div>
         {ownDD ? (
           <div className="mono text-xs" style={{ color: C.textMuted }}>
             現在DD: <b style={{ color: depthColor(ownDD.currentDD) }}>{ownDD.currentDD.toFixed(1)}%</b>（直近ATH {yen(ownDD.currentATH)}・{fmtDateSlash(ownDD.currentATHDate)}）
@@ -8603,7 +8652,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
         ) : <div className="text-xs" style={{ color: C.textDim }}>グラフ表示に必要なデータ（元本・VOO価格）がありません。</div>}
         <div className="mono text-xs mt-2" style={{ color: C.textMuted }}>
           {data.totalMetrics
-            ? <>自己 年率リターン（TWR）<HelpTip text={TWR_HELP} />: <b>{formatPct(data.totalMetrics.summary.annualTwr, 2)}</b></>
+            ? <>自己 年率リターン（TWR）<HelpTip text={TWR_HELP} />: <b>{formatPct(tmPeriod ? tmPeriod.annual : data.totalMetrics.summary.annualTwr, 2)}</b></>
             : <>自己トータル利回り（年）: <b>{latestTotalYield?.totalYield != null ? `${latestTotalYield.totalYield}%` : "算出不可"}</b></>}
           ／ VOO CAGR: <b>{spCAGR != null ? `${spCAGR}%` : "算出不可"}</b>
           ／ QQQ CAGR: <b>{qqqCAGR != null ? `${qqqCAGR}%` : "算出不可（QQQ未取り込み）"}</b>
