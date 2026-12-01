@@ -7784,27 +7784,33 @@ function ChangeTable({ rows, yen, showYearEnd = true, showShare = false }) {
 // ⑤FIREトライアル用ツールチップ：月次列ではその月の総資産・当月パフォーマンス・取り崩し・超過収益をまとめて
 // 表示する（超過収益はグラフ上に系列として描画しないため、Rechartsの既定payloadではなく元データから直接参照
 // する）。半期計・年計の集計列（isSummaryCol）では、内訳を持たないため超過収益合計のみを表示する。
-function FireTrialTooltipContent({ active, payload, label, yen }) {
-  if (!active || !payload || !payload.length) return null;
-  const p = payload[0].payload;
+// FIREトライアルの時点の値（グラフの上・凡例の上に出す。グラフに重ならないように）。カーソルを合わせた月、無ければ最新の月。
+function FireTrialInfoPanel({ p, yen, hovering }) {
+  const box = { background: C.panel2, border: `1px solid ${C.borderSoft}`, borderRadius: 4, padding: "6px 10px", fontSize: 11, minHeight: 50 };
+  if (!p) return <div style={box} />;
+  const signed = (v) => (v == null ? "—" : `${v >= 0 ? "+" : "-"}${yen(Math.abs(v))}`);
+  const pct = (v) => (v == null || !Number.isFinite(v) ? "" : `（${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)}%）`);
+  const col = (v) => (v == null ? C.textMuted : v >= 0 ? C.teal : C.rust);
+  const head = <span className="mono" style={{ color: C.textMuted, marginRight: 10 }}>{isFireDateCol(p.date) ? fmtDateSlash(p.date) : p.date}{!hovering && <span className="text-[10px]" style={{ color: C.textDim, marginLeft: 6 }}>最新（グラフにカーソルを合わせるとその月を表示）</span>}</span>;
   if (p.isSummaryCol) {
-    const v = p.summaryExcessReturn;
-    return (
-      <div style={{ background: C.panel, border: `1px solid ${C.border}`, fontSize: 11, padding: 8, borderRadius: 4 }}>
-        <div className="mono" style={{ marginBottom: 4, color: C.textMuted }}>{label}</div>
-        <div>超過収益合計: <b style={{ color: v >= 0 ? C.teal : C.rust }}>{v >= 0 ? "+" : "-"}{yen(Math.abs(v))}</b></div>
-      </div>
-    );
+    return <div style={box} className="flex items-center flex-wrap gap-x-4">{head}<span>超過収益合計: <b style={{ color: col(p.summaryExcessReturn) }}>{signed(p.summaryExcessReturn)}</b></span></div>;
   }
+  const gap = p.totalAssets != null && p.spFullInvest != null ? p.totalAssets - p.spFullInvest : null;
   return (
-    <div style={{ background: C.panel, border: `1px solid ${C.border}`, fontSize: 11, padding: 8, borderRadius: 4 }}>
-      <div className="mono" style={{ marginBottom: 4, color: C.textMuted }}>{isFireDateCol(label) ? fmtDateSlash(label) : label}</div>
-      <div>総資産: <b>{yen(p.totalAssets)}</b></div>
-      {p.spFullInvest != null && <div>VOOフルインベストメント: <b>{yen(p.spFullInvest)}</b>{p.totalAssets != null && <span style={{ color: p.totalAssets - p.spFullInvest >= 0 ? C.teal : C.rust }}>（実績{p.totalAssets - p.spFullInvest >= 0 ? "+" : "-"}{yen(Math.abs(p.totalAssets - p.spFullInvest))}）</span>}</div>}
-      {p.spBase != null && <div style={{ color: C.textDim }}>└ 起点（前月末の総資産−当月の取り崩し）: {yen(p.spBase)}</div>}
-      <div>当月パフォーマンス: <b>{yen(p.monthPerformance)}</b></div>
-      <div>取り崩し: <b>{yen(p.withdrawal)}</b></div>
-      <div>超過収益: <b>{yen(p.excessReturn)}</b></div>
+    <div style={box} className="mono">
+      <div className="flex items-baseline flex-wrap gap-x-4 gap-y-0.5">
+        {head}
+        <span>総資産: <b>{yen(p.totalAssets)}</b></span>
+        <span>前月比: <b style={{ color: col(p.monthChange) }}>{signed(p.monthChange)}</b><span style={{ color: col(p.monthChange) }}>{pct(p.monthChangePct)}</span></span>
+        <span>年初比: <b style={{ color: col(p.ytdChange) }}>{signed(p.ytdChange)}</b><span style={{ color: col(p.ytdChange) }}>{pct(p.ytdChangePct)}</span></span>
+      </div>
+      <div className="flex items-baseline flex-wrap gap-x-4 gap-y-0.5 mt-0.5" style={{ color: C.textMuted }}>
+        {p.spFullInvest != null && <span>VOOフルインベストメント: <b style={{ color: C.text }}>{yen(p.spFullInvest)}</b>{gap != null && <span style={{ color: col(gap) }}>（実績{signed(gap)}）</span>}</span>}
+        {p.spBase != null && <span style={{ color: C.textDim }}>起点（前月末の総資産−当月の取り崩し）: {yen(p.spBase)}</span>}
+        <span>当月パフォーマンス: <b style={{ color: col(p.monthPerformance) }}>{yen(p.monthPerformance)}</b></span>
+        <span>取り崩し: <b style={{ color: C.text }}>{yen(p.withdrawal)}</b></span>
+        <span>超過収益: <b style={{ color: col(p.excessReturn) }}>{yen(p.excessReturn)}</b></span>
+      </div>
     </div>
   );
 }
@@ -8457,15 +8463,24 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
   }, [fireMonthly, monthlySeriesAll, d.FULL]);
   const fireChartData = useMemo(() => {
     const spMap = new Map((fireSpFullInvestSim ?? []).map((p) => [p.date, p]));
+    // 前月比・年初比：前の列（前月末）・前年の最後の列（前年末）の総資産と比べる（FIREトライアルより前の列も使う）
+    const withTotal = monthlySeriesAll.filter((x) => x.prevMonthTotal != null);
     return fireMonthly.map((p) => {
       const perf = p.monthPerformance;
+      const prevPt = [...withTotal].reverse().find((x) => x.date < p.date);
+      const yearPt = [...withTotal].reverse().find((x) => x.date < `${p.date.slice(0, 4)}-01-01`);
+      const cur = p.prevMonthTotal;
+      const monthChange = cur != null && prevPt ? cur - prevPt.prevMonthTotal : null;
+      const ytdChange = cur != null && yearPt ? cur - yearPt.prevMonthTotal : null;
       return {
+        monthChange, monthChangePct: monthChange != null && prevPt.prevMonthTotal ? monthChange / prevPt.prevMonthTotal : null,
+        ytdChange, ytdChangePct: ytdChange != null && yearPt.prevMonthTotal ? ytdChange / yearPt.prevMonthTotal : null,
         date: p.date, totalAssets: p.prevMonthTotal, monthPerformance: perf,
         withdrawal: p.withdrawal, // ツールチップ表示用（Excelどおりの符号）。グラフには描画しない
         excessReturn: p.excessReturn, spFullInvest: spMap.get(p.date)?.simulatedValue ?? null, spBase: spMap.get(p.date)?.base ?? null,
       };
     });
-  }, [fireMonthly, fireSpFullInvestSim]);
+  }, [fireMonthly, fireSpFullInvestSim, monthlySeriesAll]);
   // 左軸（総資産の折れ線）はチャート上部の帯、右軸（当月パフォーマンス・半期計・年計の棒）は下部の帯にだけ実データが
   // 収まるよう、それぞれのdomainを実データ範囲より広く取る。これにより折れ線と棒グラフの描画帯が交差しなくなる。
   const fireLeftDomain = useMemo(() => {
@@ -8506,6 +8521,10 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
     });
     return [...fireChartData, summaryRow(fireLatestSummary.halfShortLabel, fireLatestSummary.halfTotal), summaryRow("年計", fireLatestSummary.yearTotal)];
   }, [fireChartData, fireLatestSummary]);
+  // 時点の値の表示：カーソルを合わせた列（無ければ総資産のある最新の月）
+  const [fireHoverIdx, setFireHoverIdx] = useState(null);
+  const fireLatestIdx = useMemo(() => { for (let i = fireChartData.length - 1; i >= 0; i--) if (fireChartData[i].totalAssets != null) return i; return fireChartData.length - 1; }, [fireChartData]);
+  const fireInfoPoint = fireChartDataWithSummary[fireHoverIdx ?? fireLatestIdx] ?? null;
   const fireRightDomain = useMemo(() => {
     let posMax = 0, negMin = 0;
     for (const p of fireChartData) {
@@ -8687,6 +8706,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
         <div className="text-xs font-semibold mb-2">⑤ FIREトライアル</div>
         {fireChartData.length ? (
           <>
+            <div className="mb-1.5"><FireTrialInfoPanel p={fireInfoPoint} yen={yen} hovering={fireHoverIdx != null} /></div>
             <div className="flex items-center gap-3 mb-1 flex-wrap text-[10px]" style={{ color: C.textMuted }}>
               <span className="flex items-center gap-1"><span style={{ width: 10, height: 2, background: C.teal, display: "inline-block" }} />FIREトライアル総資産（実績・左軸）</span>
               <span className="flex items-center gap-1"><span style={{ width: 10, height: 2, background: C.amber, display: "inline-block" }} />VOOフルインベストメント（比較・左軸）</span>
@@ -8695,7 +8715,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
             </div>
             <div style={{ width: "100%", height: 260 }}>
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={fireChartDataWithSummary}>
+                <ComposedChart data={fireChartDataWithSummary} onMouseMove={(st) => { if (st && st.activeTooltipIndex != null) setFireHoverIdx(Number(st.activeTooltipIndex)); }} onMouseLeave={() => setFireHoverIdx(null)}>
                   <CartesianGrid strokeDasharray="3 3" stroke={C.borderSoft} />
                   {/* 月次（YYYY-MM-DD）に続けてH2計・年計の集計列を並べる。集計列は日付ではないためtickFormatter側で判定する。 */}
                   <XAxis dataKey="date" tick={{ fontSize: 9, fill: C.textDim }} tickFormatter={(v) => (isFireDateCol(v) ? fmtDateSlash(v) : v)} interval={0} />
@@ -8703,7 +8723,8 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
                       下部の帯だけに収まるよう広げてあるため、折れ線と棒グラフの描画帯が交差しない。 */}
                   <YAxis yAxisId="left" domain={fireLeftDomain} tick={{ fontSize: 9, fill: C.textDim }} tickFormatter={(v) => `${Math.round(v / 10000)}万`} />
                   <YAxis yAxisId="right" orientation="right" domain={fireRightDomain} tick={{ fontSize: 9, fill: C.textDim }} tickFormatter={(v) => `${Math.round(v / 10000)}万`} />
-                  <Tooltip content={(props) => <FireTrialTooltipContent {...props} yen={yen} />} />
+                  {/* 時点の値はグラフの上（凡例の上）に出すので、グラフ上のポップアップは出さない（縦の線だけ出す） */}
+                  <Tooltip content={() => null} cursor={{ stroke: C.textMuted, strokeWidth: 1 }} />
                   <ReferenceLine yAxisId="right" y={0} stroke="#ffffff" strokeWidth={1} />
                   {/* 棒は当月パフォーマンスのみ（取り崩しは棒では表示せず、ツールチップに金額を出す） */}
                   <Bar yAxisId="right" dataKey="monthPerformance" name="当月パフォーマンス" stackId="fire" fill={C.teal} isAnimationActive={false}>
@@ -8723,7 +8744,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
             </div>
             <div className="text-[10px] mt-2 space-y-0.5" style={{ color: C.textDim }}>
               <div>※FIREトライアルの総資産とは楽天証券口座のみを対象としています。</div>
-              <div>※取り崩しは毎月40万円です（グラフには表示せず、ツールチップに金額を表示しています）。</div>
+              <div>※取り崩しは毎月40万円です（グラフには表示せず、グラフの上の欄に金額を表示しています）。</div>
               <div>※VOOフルインベストメントは、各月の起点を「前月末の総資産−当月の取り崩し（6・12月はボーナス込み）」とし、前月末にVOOへ全額投資した場合のその月末の評価額です。同じ月末の実績と並べて表示しています（実績がまだ無い月は表示しません）。</div>
               <div>※ボーナスは6月と12月に、超過収益（月次パフォーマンス－取り崩し40万円）の直近6カ月合計の10％を計上しています。</div>
             </div>
