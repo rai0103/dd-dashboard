@@ -1,4 +1,4 @@
-// ⑤FIREトライアルのSP500比較（各月の起点＝総資産（前月末/月初）−取り崩し）。実行: npm test
+// ⑤FIREトライアルのSP500比較（各月の起点＝前月末の総資産−当月の取り崩し。同じ月末の実績と並べる）。実行: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { simulateMonthlyRebasedBenchmark } from "./investmentPerformance.ts";
@@ -7,19 +7,20 @@ const d = (s: string) => { const [y, m, day] = s.split("-").map(Number); return 
 // SP500：12/31=100、1/30(金)=110、2/27(金)=99、3/31=99
 const FULL = [{ date: d("2025-12-31"), price: 100 }, { date: d("2026-01-30"), price: 110 }, { date: d("2026-02-27"), price: 99 }, { date: d("2026-03-31"), price: 99 }];
 
-test("起点＝前月末総資産−|取り崩し|（ボーナス月も同じ計算）、月末評価を翌月の列に置く、最新月は出さない", () => {
+test("起点＝前月末の総資産−当月の|取り崩し|（ボーナス月も同じ計算）、月末評価を同じ月の列に置く、実績の無い月は出さない", () => {
   const monthly = [
-    { date: "2026-01-31", prevMonthTotal: 50_000_000, withdrawal: -400_000 },
-    { date: "2026-02-28", prevMonthTotal: 52_000_000, withdrawal: -400_000 },
-    { date: "2026-03-31", prevMonthTotal: 51_000_000, withdrawal: -1_200_000 }, // ボーナス込みの取り崩し
+    { date: "2025-12-31", prevMonthTotal: 50_000_000, withdrawal: null },
+    { date: "2026-01-31", prevMonthTotal: 54_000_000, withdrawal: -400_000 },
+    { date: "2026-02-28", prevMonthTotal: 49_000_000, withdrawal: -1_200_000 }, // ボーナス込みの取り崩し
+    { date: "2026-03-31", prevMonthTotal: null, withdrawal: -400_000 }, // まだ実績が無い月
   ];
   const r = simulateMonthlyRebasedBenchmark(FULL, monthly);
   assert.deepEqual(r, [
-    { date: "2026-02-28", month: "2026-01-31", base: 49_600_000, simulatedValue: 54_560_000 }, // 1月：+10%（1/31は土曜→1/30の価格）
-    { date: "2026-03-31", month: "2026-02-28", base: 51_600_000, simulatedValue: 46_440_000 }, // 2月：−10%
+    { date: "2026-01-31", month: "2026-01-31", base: 49_600_000, simulatedValue: 54_560_000 }, // 1月：+10%（1/31は土曜→1/30の価格）。実績1月末と並べる
+    { date: "2026-02-28", month: "2026-02-28", base: 52_800_000, simulatedValue: 47_520_000 }, // 2月：−10%
   ]);
   // 取り崩しが正の数で入力されていても控除する
-  assert.equal(simulateMonthlyRebasedBenchmark(FULL, [{ ...monthly[0], withdrawal: 400_000 }, monthly[1]])[0].base, 49_600_000);
+  assert.equal(simulateMonthlyRebasedBenchmark(FULL, [monthly[0], { ...monthly[1], withdrawal: 400_000 }])[0].base, 49_600_000);
 });
 
 test("④前月比・前年末比：Excelの列が無ければ口座別の時系列から算出（値の無い列は飛ばす）", async () => {

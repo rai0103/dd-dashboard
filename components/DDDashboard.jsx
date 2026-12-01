@@ -7801,7 +7801,7 @@ function FireTrialTooltipContent({ active, payload, label, yen }) {
       <div className="mono" style={{ marginBottom: 4, color: C.textMuted }}>{isFireDateCol(label) ? fmtDateSlash(label) : label}</div>
       <div>総資産: <b>{yen(p.totalAssets)}</b></div>
       {p.spFullInvest != null && <div>VOOフルインベストメント: <b>{yen(p.spFullInvest)}</b>{p.totalAssets != null && <span style={{ color: p.totalAssets - p.spFullInvest >= 0 ? C.teal : C.rust }}>（実績{p.totalAssets - p.spFullInvest >= 0 ? "+" : "-"}{yen(Math.abs(p.totalAssets - p.spFullInvest))}）</span>}</div>}
-      {p.spBase != null && <div style={{ color: C.textDim }}>└ 前月の起点（総資産−取り崩し）: {yen(p.spBase)}</div>}
+      {p.spBase != null && <div style={{ color: C.textDim }}>└ 起点（前月末の総資産−当月の取り崩し）: {yen(p.spBase)}</div>}
       <div>当月パフォーマンス: <b>{yen(p.monthPerformance)}</b></div>
       <div>取り崩し: <b>{yen(p.withdrawal)}</b></div>
       <div>超過収益: <b>{yen(p.excessReturn)}</b></div>
@@ -8449,7 +8449,12 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
   ), [monthlySeriesAll]);
   // VOOフルインベストメント比較（実績と同じ取り崩し条件）：各月の起点＝「総資産（前月末/月初）」−「取り崩し」（6・12月はボーナス込み）
   // をその月にSP500で運用した場合の月末評価額。月末評価額は同じ時点の実績＝翌月の列の「総資産（前月末/月初）」と並べて比較する。
-  const fireSpFullInvestSim = useMemo(() => (fireMonthly.length ? simulateMonthlyRebasedBenchmark(d.FULL, fireMonthly) : null), [fireMonthly, d.FULL]);
+  // 最初の月（1月）の起点には前年末の総資産が要るので、FIREトライアルの最初の列の1つ前の列から渡す
+  const fireSpFullInvestSim = useMemo(() => {
+    if (!fireMonthly.length) return null;
+    const i0 = monthlySeriesAll.indexOf(fireMonthly[0]);
+    return simulateMonthlyRebasedBenchmark(d.FULL, monthlySeriesAll.slice(Math.max(0, i0 - 1)).filter((p) => p.date <= fireMonthly[fireMonthly.length - 1].date));
+  }, [fireMonthly, monthlySeriesAll, d.FULL]);
   const fireChartData = useMemo(() => {
     const spMap = new Map((fireSpFullInvestSim ?? []).map((p) => [p.date, p]));
     return fireMonthly.map((p) => {
@@ -8685,7 +8690,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
             <div className="flex items-center gap-3 mb-1 flex-wrap text-[10px]" style={{ color: C.textMuted }}>
               <span className="flex items-center gap-1"><span style={{ width: 10, height: 2, background: C.teal, display: "inline-block" }} />FIREトライアル総資産（実績・左軸）</span>
               <span className="flex items-center gap-1"><span style={{ width: 10, height: 2, background: C.amber, display: "inline-block" }} />VOOフルインベストメント（比較・左軸）</span>
-              <span className="flex items-center gap-1"><span style={{ width: 8, height: 8, background: C.teal, display: "inline-block" }} />当月パフォーマンス（右軸）</span>
+              <span className="flex items-center gap-1"><span style={{ width: 8, height: 8, background: C.teal, display: "inline-block" }} /><span style={{ width: 8, height: 8, background: C.rustDeep, display: "inline-block", marginLeft: -2 }} />当月パフォーマンス（右軸・マイナスは赤）</span>
               <span className="flex items-center gap-1"><span style={{ width: 8, height: 8, background: C.tealDeep, display: "inline-block" }} />半期計・年計（超過収益）</span>
             </div>
             <div style={{ width: "100%", height: 260 }}>
@@ -8701,7 +8706,9 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
                   <Tooltip content={(props) => <FireTrialTooltipContent {...props} yen={yen} />} />
                   <ReferenceLine yAxisId="right" y={0} stroke="#ffffff" strokeWidth={1} />
                   {/* 棒は当月パフォーマンスのみ（取り崩しは棒では表示せず、ツールチップに金額を出す） */}
-                  <Bar yAxisId="right" dataKey="monthPerformance" name="当月パフォーマンス" stackId="fire" fill={C.teal} isAnimationActive={false} />
+                  <Bar yAxisId="right" dataKey="monthPerformance" name="当月パフォーマンス" stackId="fire" fill={C.teal} isAnimationActive={false}>
+                    {fireChartDataWithSummary.map((p, i) => <Cell key={i} fill={(p.monthPerformance ?? 0) < 0 ? C.rustDeep : C.teal} />)}
+                  </Bar>
                   {/* 半期計・年計：月次列ではnullのため何も描画されず、この2列にのみ超過収益合計の棒が立つ。同じstackIdに
                       乗せることで、月次の3分割棒と同じ幅・同じゼロラインから伸びる棒として描画される。プラス/マイナスで
                       色（teal系/rust系の深い色＝月次の色とは明度を変えて「集計値」と分かるようにする）を切り替え、
@@ -8717,7 +8724,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
             <div className="text-[10px] mt-2 space-y-0.5" style={{ color: C.textDim }}>
               <div>※FIREトライアルの総資産とは楽天証券口座のみを対象としています。</div>
               <div>※取り崩しは毎月40万円です（グラフには表示せず、ツールチップに金額を表示しています）。</div>
-              <div>※VOOフルインベストメントは、各月の起点を「総資産（前月末/月初）−取り崩し（6・12月はボーナス込み）」とし、その月にVOOへ全額投資した場合の月末評価額です。同じ時点の実績（翌月の「総資産（前月末/月初）」）と並べて表示しています（最新月は比較する実績がまだ無いため表示しません）。</div>
+              <div>※VOOフルインベストメントは、各月の起点を「前月末の総資産−当月の取り崩し（6・12月はボーナス込み）」とし、前月末にVOOへ全額投資した場合のその月末の評価額です。同じ月末の実績と並べて表示しています（実績がまだ無い月は表示しません）。</div>
               <div>※ボーナスは6月と12月に、超過収益（月次パフォーマンス－取り崩し40万円）の直近6カ月合計の10％を計上しています。</div>
             </div>
           </>

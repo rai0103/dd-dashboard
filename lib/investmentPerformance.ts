@@ -488,15 +488,16 @@ export function simulateLumpSumBenchmark(
 }
 
 // ⑤FIREトライアルのSP500フルインベストメント比較（実績と同じ取り崩し条件）。
-// 各月の起点＝「総資産（前月末/月初）」−「取り崩し（当月生活費/月初資金移動）」の絶対値（6・12月はボーナスが取り崩しに含まれるため
-// 同じ計算で自動的にボーナス控除後になる）。この起点額を月初（前月末）にSP500へ全額投資したとみなし、その月の月末評価額を求める。
-// 月末評価額は「翌月の列」の総資産（前月末/月初）＝同じ時点の実績と比べるため、翌月の列の日付で返す（最新月は比べる実績が無いため返さない）。
-// monthly は月末日付（YYYY-MM-DD）の列順。
+// Excelの各列の「総資産（前月末/月初）」は、その列の日付（1行目の月末日）時点の楽天証券の残高。
+// 各月の起点＝「前の列の総資産（前月末）」−「その月の取り崩し（当月生活費/月初資金移動）」の絶対値（6・12月はボーナス込み）。
+// この起点額を前月末にSP500へ全額投資したとみなし、その月の月末評価額を求め、同じ月末の実績（その月の列）と並べる。
+// （以前は1か月遅れの列に置いていたため、実績とSP500の値動きが1か月ずれていた）
+// monthly は月末日付（YYYY-MM-DD）の列順。比べる実績（その月の総資産）が無い月は返さない。
 export interface MonthlyRebasedPoint {
-  date: string; // 表示する列（翌月の列）の日付
+  date: string; // 表示する列（その月）の日付
   simulatedValue: number | null; // SP500で運用した場合の月末評価額
-  base: number; // 起点額（総資産（前月末/月初）−取り崩し）
-  month: string; // 運用した月の列の日付
+  base: number; // 起点額（前月末の総資産−当月の取り崩し）
+  month: string; // 運用した月の列の日付（dateと同じ）
 }
 export function simulateMonthlyRebasedBenchmark(
   FULL: { date: Date; price: number }[],
@@ -504,14 +505,14 @@ export function simulateMonthlyRebasedBenchmark(
 ): MonthlyRebasedPoint[] {
   if (!FULL.length) return [];
   const out: MonthlyRebasedPoint[] = [];
-  for (let i = 0; i + 1 < monthly.length; i++) {
-    const m = monthly[i];
-    if (m.prevMonthTotal == null) continue;
-    const base = m.prevMonthTotal - Math.abs(m.withdrawal ?? 0);
+  for (let i = 1; i < monthly.length; i++) {
+    const prev = monthly[i - 1], m = monthly[i];
+    if (prev.prevMonthTotal == null || m.prevMonthTotal == null) continue;
+    const base = prev.prevMonthTotal - Math.abs(m.withdrawal ?? 0);
     const end = parseIsoDate(m.date);
     const start = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), 0)); // 前月末
     const p0 = nearestPriceOnOrBefore(FULL, start), p1 = nearestPriceOnOrBefore(FULL, end);
-    out.push({ date: monthly[i + 1].date, month: m.date, base, simulatedValue: p0 && p1 ? Math.round((base * p1) / p0) : null });
+    out.push({ date: m.date, month: m.date, base, simulatedValue: p0 && p1 ? Math.round((base * p1) / p0) : null });
   }
   return out;
 }
