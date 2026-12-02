@@ -74,7 +74,9 @@ function smoothPath(c: Ctx, pts: { x: number; y: number }[], move = true) {
   if (move) c.moveTo(pts[0].x, pts[0].y); else c.lineTo(pts[0].x, pts[0].y);
   if (pts.length < 3) { for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y); return; }
   const n = pts.length, d: number[] = [], m: number[] = [];
-  for (let i = 0; i < n - 1; i++) d.push((pts[i + 1].y - pts[i].y) / Math.max(1e-6, pts[i + 1].x - pts[i].x));
+  // 右から左へ（積み上げの下側を逆向きに）たどる場合もあるので、xの差は符号つきで使う（以前はここで正に丸めていて、縦の筋が出ていた）
+  const dxOf = (i: number) => { const dx = pts[i + 1].x - pts[i].x; return Math.abs(dx) < 1e-6 ? (dx < 0 ? -1e-6 : 1e-6) : dx; };
+  for (let i = 0; i < n - 1; i++) d.push((pts[i + 1].y - pts[i].y) / dxOf(i));
   m.push(d[0]);
   for (let i = 1; i < n - 1; i++) m.push(d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2);
   m.push(d[n - 2]);

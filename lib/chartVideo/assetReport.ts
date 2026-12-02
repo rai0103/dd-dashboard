@@ -8,7 +8,7 @@ import { withInitialSnapshot, purchasesMatched, checkpointsMatched } from '../be
 import { stackedHoldingRows, proxyForHolding, buildProxySeries, type Dated } from '../holdingProxies';
 import { TRIAL_RULES, requiredRate, simulatePlan, trialStatus, planVsActual, cagrOf, yearsToGoal, monthIndex, principalAt } from '../explainer/trialPlan';
 import { buildWeeklyData, WEEKLY_CHANNEL } from '../explainer/weeklyReportCore';
-import { fundAbbr, fundKey } from './fundNames';
+import { fundAbbr, fundKey, preferredFundName } from './fundNames';
 
 /** 銘柄の色（どの場面でも同じ銘柄は同じ色。今の評価額が大きい順に割り当てる） */
 export const FUND_COLORS = ['#45C4B0', '#5B90C7', '#8E7CC3', '#D9A24B', '#7FA37A', '#BE7A63', '#C77FB0', '#4FA0A6', '#A3A24B', '#C0654B'];
@@ -105,7 +105,8 @@ export async function loadAssetReport(): Promise<{ report: AssetReport | null; e
   // 同じ日に2行ある場合（スクショと月末の推計など）は、実際の値（スクショ）を優先して1行にする
   const keys = [...new Set(st.names.map(fundKey))];
   const labelOf = new Map<string, string>();
-  for (const n of [...st.names].reverse()) labelOf.set(fundKey(n), fundAbbr(n)); // 新しい書き方（最後に出てきた名前）を優先
+  // 表示名：同じ銘柄の書き方のうち、証券コードつき・正式名称を優先（スクショの読み違いより正しい名前）
+  for (const k of keys) labelOf.set(k, fundAbbr(preferredFundName(st.names.filter((n) => fundKey(n) === k))));
   const byDate = new Map<string, { date: string; total: number; values: number[]; estimated: boolean }>();
   for (const r of st.rows) {
     const values = keys.map((k) => st.names.filter((n) => fundKey(n) === k).reduce((a, n) => a + (Number(r[n]) || 0), 0));

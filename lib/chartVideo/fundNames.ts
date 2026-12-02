@@ -35,5 +35,11 @@ export function fundAbbr(name: string): string {
 
 /** 同じ銘柄を見分けるための鍵（空白・かっこ書きの証券コード・大文字小文字の違いを無視） */
 export function fundKey(name: string): string {
-  return fundAbbr(name).replace(/\(\d{4}\)$/, '').replace(/\s+/g, '').toLowerCase();
+  // 濁点・半濁点の違いも無視する（スクショの読み取りで「レバ」が「レハ」になることがある）
+  return fundAbbr(name).replace(/\(\d{4}\)$/, '').replace(/\s+/g, '').toLowerCase().normalize('NFKD').replace(/[\u3099\u309A]/g, '').normalize('NFC');
+}
+
+/** 同じ銘柄の書き方のうち、表示に使う名前（証券コードつき＞長い正式名称）。スクショの読み違い（レハ）より正しい名前を選ぶ */
+export function preferredFundName(names: string[]): string {
+  return [...names].sort((a, b) => Number(/^\d{4}\s/.test(b)) - Number(/^\d{4}\s/.test(a)) || b.length - a.length)[0] ?? '';
 }

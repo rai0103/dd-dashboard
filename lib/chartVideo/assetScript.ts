@@ -157,39 +157,41 @@ export function refreshFacts(prev: CVProject, r: AssetReport): CVProject {
   return { ...fresh, long: merge(prev.long, fresh.long), short: merge(prev.short, fresh.short), youtube: prev.youtube.title ? { ...fresh.youtube } : fresh.youtube };
 }
 
-/** AIで台本（ナレーション・読み上げ文）とYouTubeの情報を作る。数字は場面ごとの「使ってよい数字」だけ */
+/** AIで台本（ナレーション・読み上げ文）とYouTubeの情報を作る。数字は場面ごとの「使ってよい数字」だけ。
+ *  読み上げ文（ひらがな）は長くなるため、長尺とショート＋YouTubeの情報を分けて頼む（1回で頼むと出力が途中で切れることがあった）。 */
 export async function generateAssetScript(r: AssetReport, proj: CVProject, signal?: AbortSignal): Promise<CVProject> {
   const list = (fmt: CVFormat) => proj[fmt].filter((s) => s.enabled).map((s) => `- key=${s.key}（${s.heading}）：${sceneFacts(r, s.kind).facts}`).join('\n');
-  const task = [
-    `チャンネル「${r.channel}」の資産形成レポート動画（${r.asOf}時点）の台本を作ってください。グラフが動く動画で、場面ごとにナレーションを付けます。`,
-    `語り口：${WEEKLY_PERSONA}`,
-    '【長尺（横長・本編）の場面】1場面2〜4文（およそ60〜150字）。グラフの見どころ（どこを見ればよいか）を言葉で案内する。',
-    list('long'),
-    '【ショート（縦長・60秒以内）の場面】1場面1〜2文（およそ25〜60字）。最後は本編・チャンネル登録へ誘導する。',
-    list('short'),
+  const common = [
     'ルール：',
     '- 数字は、各場面に書いた数字だけを使う（計算し直したり、新しい数字を作ったりしない）。金額は「112万1460円」のように書く。',
     '- 売買の推奨・将来の断定はしない。煽らない。',
     '- reading は narration をひらがな・読点・句点だけで書いた読み上げ文（数字・記号・漢字・カタカナ・英字を使わない。数字は読み方どおりにひらがなで書く。%は「ぱーせんと」）。',
-    '- youtube：title（全角40字以内・数字を1つ入れる）、description（3〜5行）、tags（5〜10個）、shortTitle（全角30字以内、末尾に #shorts）。',
-  ].join('\n');
+  ];
   const item = { type: 'object', properties: { key: { type: 'string' }, narration: { type: 'string' }, reading: { type: 'string' } }, required: ['key', 'narration', 'reading'] };
-  const res = await callTool<any>({
-    system: [{ type: 'text', text: 'あなたは投資系YouTubeチャンネルの台本作家です。与えられた数字だけを使い、正確に書きます。' }],
-    content: [{ type: 'text', text: task }],
-    toolName: 'asset_report_script',
-    toolDescription: '資産形成レポート動画の場面ごとのナレーションと読み上げ文、YouTubeの情報を返す。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        scenes: { type: 'array', items: item },
-        youtube: { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, shortTitle: { type: 'string' } }, required: ['title', 'description', 'tags', 'shortTitle'] },
-      },
-      required: ['scenes', 'youtube'],
-    },
-    maxTokens: 6000,
-    signal,
-  });
+  const ask = (part: 'long' | 'short') => {
+    const task = [
+      `チャンネル「${r.channel}」の資産形成レポート動画（${r.asOf}時点）の台本を作ってください。グラフが動く動画で、場面ごとにナレーションを付けます。`,
+      `語り口：${WEEKLY_PERSONA}`,
+      ...(part === 'long'
+        ? ['【長尺（横長・本編）の場面】1場面2〜4文（およそ60〜150字）。グラフの見どころ（どこを見ればよいか）を言葉で案内する。', list('long')]
+        : ['【ショート（縦長・60秒以内）の場面】1場面1〜2文（およそ25〜60字）。最後は本編・チャンネル登録へ誘導する。', list('short')]),
+      ...common,
+      ...(part === 'short' ? ['- youtube：title（全角40字以内・数字を1つ入れる）、description（3〜5行）、tags（5〜10個）、shortTitle（全角30字以内、末尾に #shorts）。'] : []),
+    ].join('\n');
+    const properties: Record<string, unknown> = { scenes: { type: 'array', items: item } };
+    if (part === 'short') properties.youtube = { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, shortTitle: { type: 'string' } }, required: ['title', 'description', 'tags', 'shortTitle'] };
+    return callTool<any>({
+      system: [{ type: 'text', text: 'あなたは投資系YouTubeチャンネルの台本作家です。与えられた数字だけを使い、正確に書きます。' }],
+      content: [{ type: 'text', text: task }],
+      toolName: 'asset_report_script',
+      toolDescription: '資産形成レポート動画の場面ごとのナレーションと読み上げ文（ショートはYouTubeの情報も）を返す。',
+      inputSchema: { type: 'object', properties, required: Object.keys(properties) },
+      maxTokens: part === 'long' ? 16000 : 8000,
+      signal,
+    });
+  };
+  const [resLong, resShort] = await Promise.all([ask('long'), ask('short')]);
+  const res = { scenes: [...(Array.isArray(resLong?.scenes) ? resLong.scenes : []), ...(Array.isArray(resShort?.scenes) ? resShort.scenes : [])], youtube: resShort?.youtube };
   const got = new Map<string, any>((Array.isArray(res?.scenes) ? res.scenes : []).map((s: any) => [String(s?.key || ''), s]));
   const apply = (s: CVScene): CVScene => {
     const g = got.get(s.key);

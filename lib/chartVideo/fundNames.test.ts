@@ -20,3 +20,9 @@ test('同じ銘柄の書き方の違いは同じ鍵になる', () => {
   assert.equal(fundKey('純金上場信託（現物国内保管型）'), fundKey('1540 純金上場信託（現物国内保管型）'));
   assert.notEqual(fundKey('iFree 日経225インデックス'), fundKey('NF日経レバ'));
 });
+
+test('スクショの読み違い（レバ→レハ）も同じ銘柄にまとめ、表示は正しい名前', async () => {
+  const { preferredFundName } = await import('./fundNames.ts');
+  assert.equal(fundKey('NF日経レハ'), fundKey('1570 NEXT FUNDS 日経平均レバレッジ・インデックス連動型上場投信'));
+  assert.equal(fundAbbr(preferredFundName(['NF日経レハ', '1570 NEXT FUNDS 日経平均レバレッジ・インデックス連動型上場投信', 'NF日経レバ'])), 'NF日経レバ(1570)');
+});
