@@ -14,6 +14,11 @@ export interface ReadingEntry {
   wrong: string[];
   /** 制作者が覚えさせた項目か（組み込みの項目はfalse） */
   user?: boolean;
+  /**
+   * 直した部分を前後の文字ごと覚えた置き換え（例：けーどろーだうんあい → けーでぃーでぃーあい）。
+   * ほかの補正（DD→どろーだうん 等）のあとに最後に当てはめるので、制作者が直したとおりの読みになる
+   */
+  ctx?: { from: string; to: string }[];
 }
 
 /** 組み込みの項目（制作者が同じ語を登録したら、そちらを優先する） */
@@ -21,6 +26,7 @@ export const BUILTIN_READINGS: ReadingEntry[] = [
   { word: '続報', reading: 'ぞくほう', wrong: ['ぞっぽう', 'ぞくぽう'] },
   { word: '新たな', reading: 'あらたな', wrong: ['あたらしいな', 'あたらしな', 'あたらしい'] },
   { word: '新たに', reading: 'あらたに', wrong: ['あたらしいに', 'あたらしく'] },
+  { word: 'KDDI', reading: 'けーでぃーでぃーあい', wrong: ['けーどろーだうんあい', 'けいどろーだうんあい'] },
 ];
 
 const LS_KEY = 'explainer-reading-dict-v1';
@@ -34,8 +40,10 @@ function cleanEntry(e: any): ReadingEntry | null {
   const reading = String(e?.reading ?? '').trim().slice(0, 30);
   const wrong = (Array.isArray(e?.wrong) ? e.wrong : []).map((w: any) => String(w ?? '').trim().slice(0, 30)).filter((w: string) => w && kanaOnly(w) && w !== reading);
   if (!reading || !kanaOnly(reading)) return null;
-  if (!word && !wrong.length) return null;
-  return { word, reading, wrong: Array.from(new Set(wrong)), user: true };
+  const ctx = (Array.isArray(e?.ctx) ? e.ctx : []).map((c: any) => ({ from: String(c?.from ?? '').trim().slice(0, 40), to: String(c?.to ?? '').trim().slice(0, 40) }))
+    .filter((c: { from: string; to: string }) => c.from && c.to && c.from !== c.to && kanaOnly(c.from) && kanaOnly(c.to)).slice(0, 10);
+  if (!word && !wrong.length && !ctx.length) return null;
+  return { word, reading, wrong: Array.from(new Set(wrong)), user: true, ...(ctx.length ? { ctx } : {}) };
 }
 
 const keyOf = (e: ReadingEntry) => (e.word ? `w:${e.word}` : `k:${e.wrong.join('|')}`);
@@ -74,6 +82,12 @@ export function onReadingDictChange(f: (list: ReadingEntry[]) => void): () => vo
 export function upsertReading(e: ReadingEntry): ReadingEntry[] {
   const c = cleanEntry(e);
   if (!c) return getUserReadings();
+  const old = userEntries.find((x) => keyOf(x) === keyOf(c) || (c.word && x.word === c.word));
+  if (old?.ctx?.length) {
+    // 同じ語の以前の前後つきの直しは残す（同じ「直す前」は新しい直しで置き換える）
+    const merged = [...(c.ctx ?? []), ...old.ctx.filter((o) => !(c.ctx ?? []).some((n) => n.from === o.from))].slice(0, 10);
+    c.ctx = merged;
+  }
   const rest = userEntries.filter((x) => keyOf(x) !== keyOf(c) && !(c.word && x.word === c.word));
   setUserReadings([c, ...rest]);
   return getUserReadings();
@@ -105,6 +119,11 @@ const KANJI = /[一-龯々〆ヶ]/;
  * 漢字2文字以上の語（市場＝しじょう 等）は熟語の中でも読みが変わりにくいので、「株式市場」の中でも当てはめる。
  */
 function standalonePositions(narr: string, word: string): number[] {
+  // 英字の語（KDDI 等）は、ほかの英字とつながっていない位置だけ
+  if (/^[A-Za-zＡ-Ｚａ-ｚ]/.test(word) || /[A-Za-zＡ-Ｚａ-ｚ]$/.test(word)) {
+    const L = /[A-Za-zＡ-Ｚａ-ｚ]/;
+    return allIndexes(narr, word).filter((at) => !(L.test(word[0]) && at > 0 && L.test(narr[at - 1])) && !(L.test(word[word.length - 1]) && L.test(narr[at + word.length] || '')));
+  }
   const all = allIndexes(narr, word);
   if ([...word].filter((c) => KANJI.test(c)).length >= 2) return all;
   return all.filter((at) => {
@@ -165,7 +184,33 @@ export function applyReadingDict(reading: string, narration: string): string {
     }
     picks.sort((a, b) => b.at - a.at).forEach((c) => { r = r.slice(0, c.at) + e.reading + r.slice(c.at + c.len); });
   }
+  // 最後に、制作者が前後の文字ごと直した読みを、そのとおりに当てはめる（語がナレーションにある場合。語の無い項目は常に）
+  for (const e of dict) {
+    if (!e.ctx?.length || (e.word && !narr.includes(e.word))) continue;
+    for (const c of e.ctx.slice().sort((a, b) => b.from.length - a.from.length)) r = r.split(c.from).join(c.to);
+  }
   return r;
+}
+
+/**
+ * 読み上げ文の直しを、前後の文字ごと取り出す（直す前と後の共通の前後を除いた差分を、前後にpad文字ずつ広げる。句読点の手前まで）。
+ * 例：けーどろーだうんあいの → けーでぃーでぃーあいの から { from: けーどろーだうんあい, to: けーでぃーでぃーあい }
+ * 大きく書き換えた場合や、ひらがな以外を含む場合は null。
+ */
+export function readingEditContext(before: string, after: string, pad = 2): { from: string; to: string } | null {
+  const a = String(before || ''), b = String(after || '');
+  if (!a || !b || a === b) return null;
+  let L = 0;
+  while (L < a.length && L < b.length && a[L] === b[L]) L++;
+  let R = 0;
+  while (R < a.length - L && R < b.length - L && a[a.length - 1 - R] === b[b.length - 1 - R]) R++;
+  let s = L, ea = a.length - R, eb = b.length - R;
+  if (ea - s > 16 || eb - s > 16) return null;
+  for (let k = 0; k < pad && s > 0 && !isPunct(a[s - 1]); k++) s--;
+  for (let k = 0; k < pad && ea < a.length && !isPunct(a[ea]); k++) { ea++; eb++; }
+  const from = a.slice(s, ea), to = b.slice(s, eb);
+  if (!from || !to || from === to || !kanaOnly(from) || !kanaOnly(to)) return null;
+  return { from, to };
 }
 
 /** ナレーション（漢字の文）を音声合成へそのまま渡すときに、辞書の語を読み（ひらがな）に置き換える */
@@ -243,7 +288,7 @@ export function loadReadingDict(baseUrl: BaseUrlFn): Promise<ReadingEntry[]> {
 
 /** 辞書を保存する（TTSサーバーとlocalStorageの両方） */
 export async function saveReadingDict(baseUrl: BaseUrlFn): Promise<boolean> {
-  const list = getUserReadings().map(({ word, reading, wrong }) => ({ word, reading, wrong }));
+  const list = getUserReadings().map(({ word, reading, wrong, ctx }) => ({ word, reading, wrong, ...(ctx?.length ? { ctx } : {}) }));
   try { localStorage.setItem(LS_KEY, JSON.stringify(list)); } catch { /* ignore */ }
   try {
     const res = await fetch(`${baseUrl()}/api/reading-dict`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(list) });

@@ -119,11 +119,17 @@ export function isKanaReading(s: string): boolean {
  * ひらがな（でぃーでぃー・さいこうち等）の両方を置き換える。MDDはDDより、過去最高値は最高値より先に置き換える。
  * 「ドローダウン、DD」のように言い換えが続く場合は、同じ読みが2回続かないよう1つにまとめる。
  */
+// 英字略語の読みは、ほかの英字とつながっていないときだけ置き換える（「KDDI」の「DD」を「どろーだうん」にしない）
+const NO_LETTER_BEFORE = '(?<![A-Za-zＡ-Ｚａ-ｚ])', NO_LETTER_AFTER = '(?![A-Za-zＡ-Ｚａ-ｚ])';
+// 英字1文字の読み（ひらがな）。前後にこれが続くときは、別の略語の一部なので置き換えない（けーでぃーでぃーあい＝KDDI）
+const KANA_LETTER = '(?:えー|えい|びー|しー|でぃー|いー|えふ|じー|えいち|えっち|あい|じぇー|じぇい|けー|けい|える|えむ|えぬ|おー|ぴー|きゅー|あーる|えす|てぃー|ゆー|ぶい|ぶいー|だぶりゅー|えっくす|わい|ぜっと|ぜっど)';
+const termRe = (core: string) => new RegExp(`${NO_LETTER_BEFORE}(?:${core})${NO_LETTER_AFTER}`, 'g');
+const kanaTermRe = (core: string) => new RegExp(`(?<!${KANA_LETTER}、?)(?:${core})(?!、?${KANA_LETTER})`, 'g');
 export function applyTermReadings(s: string): string {
   return String(s || '')
-    .replace(/ＭＤＤ|MDD/g, 'まっくすどろーだうん').replace(/えむ、?でぃー、?でぃー/g, 'まっくすどろーだうん')
-    .replace(/ＡＴＨ|ATH/g, 'かこさいたかね').replace(/(?:えー|えい)、?てぃー、?えいち/g, 'かこさいたかね')
-    .replace(/ＤＤ|DD/g, 'どろーだうん').replace(/でぃー、?でぃー/g, 'どろーだうん')
+    .replace(termRe('ＭＤＤ|MDD'), 'まっくすどろーだうん').replace(kanaTermRe('えむ、?でぃー、?でぃー'), 'まっくすどろーだうん')
+    .replace(termRe('ＡＴＨ|ATH'), 'かこさいたかね').replace(kanaTermRe('(?:えー|えい)、?てぃー、?えいち'), 'かこさいたかね')
+    .replace(termRe('ＤＤ|DD'), 'どろーだうん').replace(kanaTermRe('でぃー、?でぃー'), 'どろーだうん')
     .replace(/過去最高値/g, 'かこさいたかね').replace(/最高値/g, 'さいたかね').replace(/さいこう(?:ち|ね)/g, 'さいたかね')
     .replace(/(ドローダウン|どろーだうん)[、,（(\s]*(?:ドローダウン|どろーだうん)[）)]?/g, '$1');
 }

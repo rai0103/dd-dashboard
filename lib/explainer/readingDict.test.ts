@@ -43,3 +43,23 @@ test('「空＝そら」を覚えていても「空白域」の「くう」は�
   assert.equal(applyReadingDictToText('空白域と空売り、青い空'), '空白域と空売り、青いそら');
   setUserReadings([]);
 });
+
+test('KDDI：DD→どろーだうんの統一で「けーどろーだうんあい」にしない／直した読みは前後ごと覚えて最後に当てる', async () => {
+  const { applyTermReadings } = await import('./scriptModel.ts');
+  const { readingEditContext } = await import('./readingDict.ts');
+  // 用語の統一：英字・ひらがなとも、ほかの英字とつながっていればそのまま
+  assert.equal(applyTermReadings('KDDIの決算とDDは'), 'KDDIの決算とどろーだうんは');
+  assert.equal(applyTermReadings('けーでぃーでぃーあいの、でぃーでぃーは'), 'けーでぃーでぃーあいの、どろーだうんは');
+  assert.equal(applyTermReadings('MDDとATH'), 'まっくすどろーだうんとかこさいたかね');
+  // 組み込み：KDDI＝けーでぃーでぃーあい
+  setUserReadings([]);
+  assert.equal(applyReadingDict('けーどろーだうんあいの、けっさん', 'KDDIの決算'), 'けーでぃーでぃーあいの、けっさん');
+  assert.equal(applyReadingDictToText('KDDIとDD'), 'けーでぃーでぃーあいとDD');
+  // 前後の文字ごとの直し
+  const c = readingEditContext('けーどろーだうんあいの、けっさん', 'けーでぃーでぃーあいの、けっさん')!;
+  assert.deepEqual(c, { from: 'けーどろーだうんあい', to: 'けーでぃーでぃーあい' });
+  setUserReadings([{ word: 'ABCD', reading: 'えーびーしーでぃー', wrong: [], ctx: [{ from: 'えーびーどろーだうん', to: 'えーびーしーでぃー' }] }]);
+  assert.equal(applyReadingDict('えーびーどろーだうんの、どろーだうんは', 'ABCDのDDは'), 'えーびーしーでぃーの、どろーだうんは');
+  assert.equal(applyReadingDict('えーびーどろーだうん', 'ほかの文'), 'えーびーどろーだうん'); // 語がナレーションに無ければ当てない
+  setUserReadings([]);
+});

@@ -34,7 +34,7 @@ const fmtTime = (sec) => { const s = Math.max(0, Math.round(sec || 0)); return `
 // 音声を作る前の長さの見積もり（1秒に7文字くらい）
 const estSec = (sc, rate) => (sc.narration ? sc.narration.length / (7 * (rate || 1)) : 0);
 // 音声合成に渡す文：読み上げ文があればそれ（読み方辞書で補正）、無ければナレーション（辞書の語を読みに置き換える）
-const ttsText = (sc) => applyTermReadings(sc.reading ? fixHaForTts(applyReadingDict(sc.reading, sc.narration), sc.narration) : applyReadingDictToText(sc.narration));
+const ttsText = (sc) => (sc.reading ? applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(sc.reading, sc.narration), sc.narration)), sc.narration) : applyTermReadings(applyReadingDictToText(sc.narration)));
 
 export default function ChartVideoStudio() {
   // ---------------- データ ----------------

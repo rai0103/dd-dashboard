@@ -7,7 +7,7 @@
 // 違い：台本は「テーマ＋参考情報（テキスト・URL・PDF）」からAIが作る。図解はすべて自作の図形・アイコンで描く（著作権・肖像権への配慮）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fixHaForTts } from "@/lib/explainer/kanaFix";
-import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, BUILTIN_READINGS } from "@/lib/explainer/readingDict";
+import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, readingEditContext, BUILTIN_READINGS } from "@/lib/explainer/readingDict";
 import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
 import LowPolyModal from "@/components/LowPolyModal";
@@ -94,7 +94,8 @@ const sliderInitValue = (key, fallback) => { const l = loadSliderLocks(); return
 // 音声合成に渡す文。読み上げ文（ひらがな）は、「推進派は」→「すいしんはは」が「すいしんわわ」と読まれないよう、
 // 漢字の読みの最後の「は」をカタカナにしてから渡す（lib/explainer/kanaFix.ts。画面の読み上げ文は変えない）
 // 読み方辞書（lib/explainer/readingDict.ts）：読み上げ文の間違った読みを直し、ナレーションをそのまま読む場合は語を読みに置き換える
-const ttsText = (sc) => applyTermReadings(sc.readingStale || !sc.reading ? applyReadingDictToText(sc.narration) : fixHaForTts(applyReadingDict(sc.reading, sc.narration), sc.narration));
+// 用語の読みの統一（DD→どろーだうん 等）のあとに、もう一度読み方辞書を当てる（制作者が直した読みを、統一の置き換えで上書きしないため）
+const ttsText = (sc) => (sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(sc.reading, sc.narration), sc.narration)), sc.narration));
 // テキスト欄の高さを中身に合わせる（スクロールバーを出さずに全文を表示する）
 const fitTextarea = (el) => { if (!el) return; el.style.height = "auto"; el.style.height = `${el.scrollHeight + 2}px`; };
 const katakanaToHiraganaLocal = (t) => String(t || "").replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
@@ -1027,6 +1028,9 @@ export default function ExplainerStudio() {
     let entries = [];
     try { entries = await extractReadingFixes(sc.narration, before, sc.reading); } catch (e) { entries = []; }
     if (!entries.length) { setReadingLearn(null); return; }
+    // 直した部分を前後の文字ごと覚える（例：けーどろーだうんあい→けーでぃーでぃーあい）。次回からはこの形のまま置き換える
+    const ctx = readingEditContext(before, sc.reading);
+    if (ctx) entries = entries.map((e) => ({ ...e, ctx: [ctx] }));
     entries.forEach((e) => upsertReading(e));
     saveReadingDict(getTtsBaseUrl);
     applyDictToScenes(); // ほかの場面の同じ読み違いもすぐに直す
@@ -2861,7 +2865,7 @@ export default function ExplainerStudio() {
                                 <div className="text-[10px] flex items-center gap-2 mt-0.5" style={{ color: C.teal }}>
                                   {readingLearn.busy ? "読み方の直しを確認中…" : (
                                     <>
-                                      <Check size={10} /> 読み方を覚えました：{readingLearn.entries.map((e) => `${e.word || e.wrong.join("・")}＝${e.reading}${e.wrong.length ? `（「${e.wrong.join("・")}」と読まない）` : ""}`).join("、")}。次回以降の台本・読み上げにも反映します。
+                                      <Check size={10} /> 読み方を覚えました：{readingLearn.entries.map((e) => `${e.word || e.wrong.join("・")}＝${e.reading}${e.wrong.length ? `（「${e.wrong.join("・")}」と読まない）` : ""}${e.ctx?.length ? `［前後ごと：${e.ctx.map((c) => `${c.from}→${c.to}`).join("・")}］` : ""}`).join("、")}。次回以降の台本・読み上げにも反映します。
                                       <button onClick={undoReadingLearn} className="underline" style={{ color: C.textDim, background: "none", border: "none", cursor: "pointer", padding: 0 }}>取り消す</button>
                                       <button onClick={() => setReadingLearn(null)} style={{ color: C.textDim, background: "none", border: "none", cursor: "pointer", padding: 0 }}><X size={10} /></button>
                                     </>
@@ -2875,6 +2879,7 @@ export default function ExplainerStudio() {
                                     {readingDict.map((e) => (
                                       <span key={`u-${e.word}-${e.wrong.join("|")}`} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded" style={{ background: C.panel2 }}>
                                         {e.word || e.wrong.join("・")}＝{e.reading}
+                                        {e.ctx?.length > 0 && <span className="text-[9px]" style={{ color: C.textDim }} title={e.ctx.map((c) => `${c.from} → ${c.to}`).join("\n")}>（前後ごと{e.ctx.length}件）</span>}
                                         <button onClick={() => deleteDictEntry(e)} title="この読み方を忘れる" style={{ color: C.textDim, background: "none", border: "none", cursor: "pointer", padding: 0 }}><X size={9} /></button>
                                       </span>
                                     ))}
