@@ -354,12 +354,16 @@ const drawStack: DrawFn = (c, L, r, _sc, p) => {
     const v = ticks[0] + ((A.bottom - hy) / (A.bottom - A.top)) * (ticks[ticks.length - 1] - ticks[0]);
     text(c, `合計 ${yenShort(v)}`, Math.min(clipX, A.right - 90 * L.s), hy - 24 * L.s, 30 * L.s, CVC.text, { bold: true, align: 'center', mono: true });
   }
-  // 凡例
+  // 凡例：グラフの積み上げと同じ縦の並び（上の帯から順）。横長はグラフの右横に、グラフの高さの中央にそろえて置く
   const lk = easeOut(sub(p, 0.2, 0.4));
-  r.stack.shorts.forEach((nm, j) => {
+  const order = r.stack.shorts.map((_, j) => j).reverse();
+  const rowH = 52 * L.s;
+  const top0 = L.portrait ? L.content.y + 26 * L.s : Math.max(L.content.y + 26 * L.s, (A.top + A.bottom) / 2 - (order.length * rowH) / 2 + 13 * L.s);
+  order.forEach((j, pos) => {
+    const nm = r.stack.shorts[j];
     const col = r.stack.colors?.[j] ?? HOLDING_COLORS[j % HOLDING_COLORS.length];
     const lx = L.portrait ? L.content.x : L.content.x + L.content.w - 420 * L.s;
-    const ly = L.portrait ? L.content.y + j * 46 * L.s + 26 * L.s : L.content.y + 40 * L.s + j * 52 * L.s;
+    const ly = L.portrait ? top0 + pos * 46 * L.s : top0 + pos * rowH;
     c.save(); c.globalAlpha *= lk; rr(c, lx, ly - 22 * L.s, 26 * L.s, 26 * L.s, 6 * L.s); c.fillStyle = col; c.fill(); c.restore();
     text(c, nm, lx + 40 * L.s, ly, 26 * L.s, CVC.text, { alpha: lk, maxW: (L.portrait ? L.content.w : 420 * L.s) - 46 * L.s });
   });
