@@ -13,6 +13,7 @@ import { DEFAULT_RSI_TRIGGER_SETTINGS, normalizeRsiTriggerSettings, statusFor, y
 import RsiTriggerPanel, { rsiBadge } from "@/components/RsiTriggerPanel";
 import { Film, TrendingDown, TrendingUp, AlertTriangle, Info, ChevronRight, Clock, X, Upload, Download, RefreshCw, Database, Trash2, Zap, Copy, FileText, Activity, Layers, ListChecks, Smartphone, Monitor, Wallet, Gauge, Clapperboard, BarChart3, Play, Pause, Square, GripVertical, Camera, MessageSquare, Lock, Unlock, Pencil } from "lucide-react";
 import { storage } from "@/lib/storage";
+import { buildInvestmentWorkbook, mergeMonthInput, monthColumnFor, parseRakutenSummary, rakutenInputs, brokerInputs, templateLastDate, INPUT_FIELDS } from "@/lib/investmentAuto";
 import { pullSyncAndApply, pushSyncNow, scheduleSyncPush, getLastSyncedAt, onSyncMergedFromRemote } from "@/lib/sync";
 import { parseInvestmentExcel, computeOwnAssetDrawdown, computeBenchmarkCAGR, latestUsdJpyRates, fxImpact, simulateDcaBenchmark, performanceWindow, rebaseTwrIndex, periodTwr, simulateMonthlyRebasedBenchmark, accountChanges, resolveBeginnerTrial, trialAxis } from "@/lib/investmentPerformance";
 import { computeRealHoldingsRanking } from "@/lib/realHoldingsRanking";
@@ -4801,8 +4802,8 @@ function BrokerScreenshotImport({ holdings, virtualAggregateLabels, onRegister, 
   );
 }
 
-function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, nkxSeries = [], onImportNkx = null, rawSeries, onReplace, onAppend, onReset, source, holdings, onUpdateHoldings, onResetAndImportHoldings, onResetHoldings, holdingsSource, overrides, categoryDefaultRanks, onCategoryDefaultRankChange, vooQqqSeries, onAppendVooQqq, onImportVooQqq, onApplyApiGold, onApplyApiSoxl, onResetVooQqqField, virtualAggregateLabels, onRegisterBrokerHoldings, brokerSummaries }) {
-  const [dataset, setDataset] = useState("voo"); // "voo" | "holdings" | "broker"
+function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, nkxSeries = [], onImportNkx = null, rawSeries, onReplace, onAppend, onReset, source, holdings, onUpdateHoldings, onResetAndImportHoldings, onResetHoldings, holdingsSource, overrides, categoryDefaultRanks, onCategoryDefaultRankChange, vooQqqSeries, onAppendVooQqq, onImportVooQqq, onApplyApiGold, onApplyApiSoxl, onResetVooQqqField, virtualAggregateLabels, onRegisterBrokerHoldings, brokerSummaries, investmentAuto = null }) {
+  const [dataset, setDataset] = useState("voo"); // "voo" | "holdings" | "broker" | "investment"
   const [instrument, setInstrument] = useState("sp500"); // "sp500" | "voo" | "qqq" | "gold"（voo/qqq/goldのCSV/手動入力/削除の対象切り替え）
   const [tab, setTab] = useState("csv");
   const [instrManualDate, setInstrManualDate] = useState(localYMD());
@@ -5014,6 +5015,7 @@ function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, nkxSer
     onImportVooQqq(instrument, [{ date: parseDateOnly(instrManualDate), price }]);
     setInstrManualPrice("");
   };
+  const [rakutenSummary, setRakutenSummary] = useState(null);
   const handleRakutenFile = (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -5026,6 +5028,7 @@ function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, nkxSer
     const reader = new FileReader();
     reader.onload = (ev) => {
       const text = decodeShiftJIS(ev.target.result);
+      setRakutenSummary(parseRakutenSummary(text)); // 投資収支Excelの自動更新用（■資産合計欄の資産合計・評価損益・実現損益・配当など）
       const parsed = expandGoldPlusSplits(parseRakutenCSV(text));
       // カテゴリー別ランク設定（ユーザーがカスタマイズ済みならそれを優先）→ 銘柄名ごとの個別修正、の順で上書きする。
       const withDefaultRanks = parsed.map((r) => ({ ...r, rank: categoryDefaultRanks[r.category] ?? r.rank }));
@@ -5046,12 +5049,12 @@ function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, nkxSer
     return next;
   });
   const confirmUpdate = () => {
-    onUpdateHoldings(previewOwner, preview, previewAsOf);
+    onUpdateHoldings(previewOwner, preview, previewAsOf, rakutenSummary);
     setRakutenMsg(`${previewOwner}のデータを${preview.length}件のこのCSVの内容に更新しました（重複銘柄は新データで上書き、CSVに無くなった銘柄＝売却済み等は削除）。修正内容は銘柄名ごとに記憶され、次回以降は自動で適用されます。`);
     setPreview(null);
   };
   const confirmResetImport = () => {
-    onResetAndImportHoldings(previewOwner, preview, previewAsOf);
+    onResetAndImportHoldings(previewOwner, preview, previewAsOf, rakutenSummary);
     setRakutenMsg(`既存の保有資産データと分類の記憶を全て削除し、${preview.length}件を${previewOwner}のデータとして新規登録しました。`);
     setPreview(null);
   };
@@ -5063,9 +5066,11 @@ function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, nkxSer
 
   return (
     <FullScreenModal title="データの入力" onClose={handleModalClose}>
-      <div className="flex gap-2 mb-3 flex-wrap">{tabBtn(dataset, setDataset, "voo", "VOO/QQQ/GOLD価格データ")}{tabBtn(dataset, setDataset, "holdings", "保有資産データ（ポートフォリオ）")}{tabBtn(dataset, setDataset, "broker", "証券会社スクショ取込")}</div>
+      <div className="flex gap-2 mb-3 flex-wrap">{tabBtn(dataset, setDataset, "voo", "VOO/QQQ/GOLD価格データ")}{tabBtn(dataset, setDataset, "holdings", "保有資産データ（ポートフォリオ）")}{tabBtn(dataset, setDataset, "broker", "証券会社スクショ取込")}{investmentAuto && tabBtn(dataset, setDataset, "investment", "投資収支Excel（自動更新・出力）")}</div>
 
-      {dataset === "broker" ? (
+      {dataset === "investment" && investmentAuto ? (
+        <InvestmentAutoPanel {...investmentAuto} />
+      ) : dataset === "broker" ? (
         <BrokerScreenshotImport holdings={holdings} virtualAggregateLabels={virtualAggregateLabels} onRegister={onRegisterBrokerHoldings} brokerSummaries={brokerSummaries || {}} />
       ) : dataset === "voo" ? (
         <>
@@ -7656,10 +7661,104 @@ function lastValidPoint(series, field) {
   for (let i = series.length - 1; i >= 0; i--) if (series[i][field] != null) return series[i];
   return null;
 }
+// データ入力「投資収支Excel（自動更新・出力）」：楽天証券CSV・各社スクショから自動で入った月の値の確認、CSV・スクショで取れない項目の手入力、
+// 数式・書式つきのExcelの出力。ひな形は実績パフォーマンスからアップロードした最後のExcel（lib/investmentAuto.ts）。
+const AUTO_SOURCES = [
+  ["rakuten:shin", "楽天（私）CSV"], ["rakuten:saki", "楽天（妻）CSV"], ["moomoo", "moomoo"], ["ideco", "iDeCo"], ["daiwa", "大和コネクト"], ["coincheck", "Coincheck"], ["manual", "手入力"],
+];
+const MANUAL_KEYS = ["bank.shin", "bank.saki", "coin.cost", "fire.withdrawal"];
+function nextMonthEnd(iso) {
+  const y = Number(iso.slice(0, 4)), m = Number(iso.slice(5, 7));
+  const ny = m === 12 ? y + 1 : y, nm = m === 12 ? 1 : m + 1;
+  return new Date(Date.UTC(ny, nm, 0)).toISOString().slice(0, 10);
+}
+function InvestmentAutoPanel({ baseMeta, inputs, data, message, onSaveManual, onRemoveMonth, onExport, onRebuild }) {
+  const months = Object.values(inputs || {}).sort((a, b) => b.date.localeCompare(a.date));
+  const defaultMonth = months[0]?.date ?? (baseMeta?.lastDate ? nextMonthEnd(baseMeta.lastDate) : null);
+  const [manualMonth, setManualMonth] = useState(defaultMonth);
+  const [manual, setManual] = useState({});
+  const [busy, setBusy] = useState(false);
+  const yen = (v) => (v == null ? "—" : `¥${Math.round(v).toLocaleString()}`);
+  const fieldName = (k) => INPUT_FIELDS.find((f) => f.key === k)?.name ?? k;
+  const monthOptions = [...new Set([defaultMonth, ...(baseMeta?.lastDate ? [baseMeta.lastDate, nextMonthEnd(baseMeta.lastDate)] : []), ...months.map((m) => m.date)].filter(Boolean))].sort().reverse();
+  const box = { background: C.panel2, border: `1px solid ${C.borderSoft}` };
+  const btn = { background: C.teal, color: C.bg, fontWeight: 700, border: "none", cursor: busy ? "default" : "pointer", opacity: busy ? 0.6 : 1 };
+  const run = async (fn) => { setBusy(true); try { await fn(); } finally { setBusy(false); } };
+  return (
+    <div className="text-sm flex flex-col gap-4">
+      <p className="text-xs leading-relaxed" style={{ color: C.textMuted }}>
+        「保有資産データ」で楽天証券の残高CSV（私・妻）を、「証券会社スクショ取込」でmoomoo・iDeCo・大和コネクト証券・Coincheckのスクショを登録すると、その月（取得日が月初5日までなら前月末）の列に値が入り、
+        投資収支Excelと実績パフォーマンスが自動で更新されます。取れない項目（楽天銀行の現金・Coincheckの投資額・FIREの取り崩し等）は前月の値を引き継ぎます。
+      </p>
+      <div className="rounded px-3 py-2 text-xs" style={box}>
+        <div className="font-semibold mb-1">ひな形（最後にアップロードした投資収支Excel）</div>
+        {baseMeta ? (
+          <div style={{ color: C.textMuted }}>{baseMeta.fileName}（最後の月 {baseMeta.lastDate ? fmtDateSlash(baseMeta.lastDate) : "—"}・{new Date(baseMeta.uploadedAt).toLocaleDateString("ja-JP")}に保存）。この後の月の列を、前月の列の数式・書式ごと書き足します。</div>
+        ) : (
+          <div style={{ color: C.amber }}>まだありません。実績パフォーマンスの「再アップロード」から、今お使いの投資収支Excelを一度アップロードしてください（この端末に保存され、以降はCSV・スクショから自動で更新します）。</div>
+        )}
+      </div>
+      <div className="flex gap-2 flex-wrap items-center">
+        <button onClick={() => run(onExport)} disabled={busy || !baseMeta} className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded" style={btn}><Download size={13} /> 投資収支Excelを出力（数式・書式つき）</button>
+        <button onClick={() => run(onRebuild)} disabled={busy || !baseMeta} className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded" style={{ ...box, color: C.textMuted, cursor: "pointer" }}><RefreshCw size={13} /> 作り直す</button>
+        {data?.autoUpdate && <span className="text-[10px]" style={{ color: C.textDim }}>最終更新 {new Date(data.autoUpdate.builtAt).toLocaleString("ja-JP")}（データ最終日 {fmtDateSlash(lastValidPoint(data.series ?? [], "totalAssets")?.date ?? data.autoUpdate.baseLastDate)}）</span>}
+      </div>
+      {message && <div className="text-xs" style={{ color: /失敗|できません|ありません/.test(message) ? C.rust : C.teal }}>{message}</div>}
+
+      <div>
+        <div className="text-xs font-semibold mb-1.5">自動で入った月</div>
+        {months.length ? months.map((m) => (
+          <div key={m.date} className="rounded px-3 py-2 mb-2 text-xs" style={box}>
+            <div className="flex items-center gap-2 flex-wrap mb-1">
+              <b className="mono">{fmtDateSlash(m.date)}</b>
+              {baseMeta?.lastDate && m.date <= baseMeta.lastDate && <span className="text-[10px]" style={{ color: C.textDim }}>（ひな形の月：アップロードしたExcelの値を優先）</span>}
+              {AUTO_SOURCES.map(([k, label]) => {
+                const src = m.sources?.[k];
+                if (k === "manual" && !src) return null;
+                return <span key={k} className="text-[10px] px-1.5 py-0.5 rounded" title={src ? `取得日 ${src.asOf ?? "—"}・登録 ${new Date(src.at).toLocaleString("ja-JP")}` : "未取込（前月の値を引き継ぎ）"} style={{ background: src ? `${C.teal}22` : "transparent", color: src ? C.teal : C.textDim, border: `1px solid ${src ? `${C.teal}66` : C.borderSoft}` }}>{src ? "✓" : "—"} {label}</span>;
+              })}
+              <button onClick={() => { if (confirm(`${fmtDateSlash(m.date)}の自動入力を消します（ひな形の値・前月の値に戻ります）。よろしいですか？`)) onRemoveMonth(m.date); }} className="ml-auto text-[10px] px-1.5 py-0.5 rounded" style={{ color: C.rust, background: "transparent", border: `1px solid ${C.borderSoft}`, cursor: "pointer" }}>この月の入力を消す</button>
+            </div>
+            <div className="mono text-[10px] leading-relaxed" style={{ color: C.textMuted }}>
+              {Object.entries(m.values || {}).map(([k, v]) => <span key={k} className="whitespace-nowrap" style={{ marginRight: 12, display: "inline-block" }}>{fieldName(k)} {/usdJpy|divUsd/.test(k) ? v : yen(v)}</span>)}
+            </div>
+          </div>
+        )) : <div className="text-xs" style={{ color: C.textDim }}>まだありません。楽天証券CSV・スクショを登録すると、ここに月ごとに表示されます。</div>}
+      </div>
+
+      <div className="rounded px-3 py-2 text-xs" style={box}>
+        <div className="font-semibold mb-1.5">CSV・スクショで取れない項目（空欄＝前月の値を引き継ぐ）</div>
+        <div className="flex items-center gap-2 mb-2 flex-wrap">
+          <span style={{ color: C.textMuted }}>対象の月</span>
+          <select value={manualMonth ?? ""} onChange={(e) => setManualMonth(e.target.value)} className="mono rounded px-1.5 py-0.5" style={{ background: C.panel, color: C.text, border: `1px solid ${C.borderSoft}` }}>
+            {monthOptions.map((d) => <option key={d} value={d}>{fmtDateSlash(d)}</option>)}
+          </select>
+        </div>
+        <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))" }}>
+          {MANUAL_KEYS.map((k) => {
+            const cur = inputs?.[manualMonth]?.values?.[k];
+            return (
+              <label key={k} className="flex flex-col gap-0.5">
+                <span className="text-[10px]" style={{ color: C.textMuted }}>{fieldName(k)}{cur != null && <span style={{ color: C.teal }}>（入力済み {yen(cur)}）</span>}</span>
+                <input type="number" value={manual[k] ?? ""} placeholder={k === "fire.withdrawal" ? "例：-400000" : "前月の値を引き継ぐ"} onChange={(e) => setManual((prev) => ({ ...prev, [k]: e.target.value }))}
+                  className="mono rounded px-2 py-1" style={{ background: C.panel, color: C.text, border: `1px solid ${C.borderSoft}` }} />
+              </label>
+            );
+          })}
+        </div>
+        <button disabled={!manualMonth || !Object.values(manual).some((v) => v !== "" && v != null)} onClick={() => {
+          const values = {}; for (const [k, v] of Object.entries(manual)) if (v !== "" && v != null && Number.isFinite(Number(v))) values[k] = Number(v);
+          onSaveManual(manualMonth, values); setManual({});
+        }} className="mt-2 text-xs px-3 py-1.5 rounded" style={btn}>この月に保存</button>
+      </div>
+    </div>
+  );
+}
 function InvestmentUploadModalContent({ existing, onSave, onClose }) {
   const [fileName, setFileName] = useState(null);
   const [preview, setPreview] = useState(null);
   const [readError, setReadError] = useState(null);
+  const [rawFile, setRawFile] = useState(null); // 自動更新のひな形として保存する元のファイル
 
   const handleFile = (e) => {
     const file = e.target.files[0];
@@ -7670,6 +7769,7 @@ function InvestmentUploadModalContent({ existing, onSave, onClose }) {
     const reader = new FileReader();
     reader.onload = async (ev) => {
       try {
+        setRawFile({ buffer: ev.target.result, fileName: file.name });
         setPreview(await parseInvestmentExcel(ev.target.result, file.name));
       } catch (err) {
         setReadError(`Excelファイルの読み込みに失敗しました：${err?.message ?? err}`);
@@ -7687,7 +7787,7 @@ function InvestmentUploadModalContent({ existing, onSave, onClose }) {
 
   return (
     <div className="text-sm">
-      <p className="mb-3" style={{ color: C.textMuted }}>毎月月末の投資収支Excel（.xlsx）をアップロードしてください。ファイルには常に開始時点からの全履歴が入っている前提のため、最新版ファイルで既存データを丸ごと置き換えます（差分アップロードは不要です）。生のExcelファイルは保存せず、解析後の構造化データのみを保存します。</p>
+      <p className="mb-3" style={{ color: C.textMuted }}>毎月月末の投資収支Excel（.xlsx）をアップロードしてください。ファイルには常に開始時点からの全履歴が入っている前提のため、最新版ファイルで既存データを丸ごと置き換えます（差分アップロードは不要です）。アップロードしたExcelは、楽天証券CSV・各社スクショからの自動更新（データ入力の「投資収支Excel」）のひな形としてこの端末に保存します。</p>
       <label className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded cursor-pointer" style={{ background: C.teal, color: C.bg, fontWeight: 700 }}>
         <Upload size={13} /> Excelファイルを選択
         <input type="file" accept=".xlsx" className="hidden" onChange={handleFile} />
@@ -7724,7 +7824,7 @@ function InvestmentUploadModalContent({ existing, onSave, onClose }) {
               <div className="col-span-2 rounded px-2 py-1" style={{ color: C.amber, background: "rgba(217,162,75,0.12)" }}>{LEGACY_METRICS_NOTE}</div>
             )}
           </div>
-          <button onClick={() => { onSave(preview); onClose(); }} className="mt-4 text-xs px-3 py-1.5 rounded" style={{ background: C.teal, color: C.bg, fontWeight: 700, border: "none", cursor: "pointer" }}>この内容で保存する</button>
+          <button onClick={() => { onSave(preview, rawFile); onClose(); }} className="mt-4 text-xs px-3 py-1.5 rounded" style={{ background: C.teal, color: C.bg, fontWeight: 700, border: "none", cursor: "pointer" }}>この内容で保存する</button>
         </div>
       )}
     </div>
@@ -8828,7 +8928,12 @@ export default function DDDashboard() {
   const [speedAlertInstrument, setSpeedAlertInstrument] = useState("voo"); // DD加速度アラート詳細モーダルをVOO/QQQどちらの銘柄で開くか（PC上部パネル・スマホの行タップで設定）
   const [bottomScoreInstrument, setBottomScoreInstrument] = useState("voo"); // VOO底値判定パネル・モーダルをVOO/QQQどちらの銘柄で見るか
   const [tradeHistory, setTradeHistory] = useState(null); // 楽天証券の取引履歴CSVから取り込んだ取引（実績パフォーマンス⑧。lib/tradeHistory.ts）
-  const [investmentPerformance, setInvestmentPerformance] = useState(null); // 投資収支Excelのパース結果（既存のSP500/QQQトラックレコードとは独立したデータソース）
+  const [investmentPerformance, setInvestmentPerformance] = useState(null);
+  // 投資収支Excelの自動更新：月ごとの入力（楽天CSV・スクショ・手入力。同期する）と、ひな形（最後にアップロードしたExcel。この端末だけに保存）
+  const [monthInputs, setMonthInputs] = useState({});
+  const monthInputsRef = useRef({});
+  const [investmentBaseMeta, setInvestmentBaseMeta] = useState(null); // { fileName, uploadedAt, lastDate }
+  const [investmentAutoMsg, setInvestmentAutoMsg] = useState(""); // 投資収支Excelのパース結果（既存のSP500/QQQトラックレコードとは独立したデータソース）
   const [lastSyncedLabel, setLastSyncedLabel] = useState(() => getLastSyncedAt());
   const [syncError, setSyncError] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -8966,6 +9071,12 @@ export default function DDDashboard() {
         if (res9 && res9.value) setInvestmentPerformance(JSON.parse(res9.value));
       } catch (e) { /* no saved investment performance data yet */ }
       try {
+        const resMi = await storage.get("investment_month_inputs");
+        if (resMi && resMi.value) { const v = JSON.parse(resMi.value); monthInputsRef.current = v; setMonthInputs(v); }
+        const resB = await storage.get("investment_excel_base");
+        if (resB && resB.value) { const { b64, ...meta } = JSON.parse(resB.value); setInvestmentBaseMeta(meta); }
+      } catch (e) { /* 自動更新のデータはまだ無い */ }
+      try {
         const res10 = await storage.get("trade_history");
         if (res10 && res10.value) setTradeHistory(JSON.parse(res10.value));
       } catch (e) { /* no saved trade history yet */ }
@@ -9046,9 +9157,82 @@ export default function DDDashboard() {
   }
   // 投資収支Excelの解析結果を保存する（生のExcelファイルは保存せず、パース後の構造化データのみ）。
   // 毎月最新版を丸ごとアップロードし直す運用のため、常に既存データを置き換える（差分マージはしない）。
-  function handleSaveInvestmentPerformance(data) {
+  function handleSaveInvestmentPerformance(data, rawFile = null) {
+    if (rawFile?.buffer) saveInvestmentBase(rawFile.buffer, rawFile.fileName, data);
     setInvestmentPerformance(data);
     storage.set("investment_performance_data", JSON.stringify(data)).then(() => scheduleSyncPush(setSyncOk)).catch(() => { /* storage unavailable */ });
+  }
+  // ---- 投資収支Excelの自動更新 ----
+  // ひな形：アップロードされたExcelそのもの（base64）。この端末だけに保存（同期しない）。ひな形の最後の月以前の自動入力は不要になるので消す。
+  async function saveInvestmentBase(buffer, fileName, parsed) {
+    try {
+      const u8 = new Uint8Array(buffer);
+      let bin = ""; for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+      const lastDate = (await templateLastDate(u8)) ?? lastValidPoint(parsed?.series ?? [], "totalAssets")?.date ?? null;
+      const meta = { fileName, uploadedAt: new Date().toISOString(), lastDate };
+      await storage.set("investment_excel_base", JSON.stringify({ ...meta, b64: btoa(bin) }));
+      setInvestmentBaseMeta(meta);
+      if (lastDate) {
+        const next = Object.fromEntries(Object.entries(monthInputsRef.current || {}).filter(([d]) => d > lastDate));
+        monthInputsRef.current = next; setMonthInputs(next);
+        storage.set("investment_month_inputs", JSON.stringify(next)).then(() => scheduleSyncPush(setSyncOk)).catch(() => {});
+      }
+    } catch (e) { setInvestmentAutoMsg(`ひな形のExcelを保存できませんでした：${e?.message || e}`); }
+  }
+  async function loadInvestmentBase() {
+    const r = await storage.get("investment_excel_base");
+    if (!r?.value) return null;
+    const o = JSON.parse(r.value);
+    const bin = atob(o.b64); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return { meta: { fileName: o.fileName, uploadedAt: o.uploadedAt, lastDate: o.lastDate }, bytes: u8 };
+  }
+  const investmentInputsSig = (inputs) => JSON.stringify(Object.values(inputs || {}).sort((a, b) => a.date.localeCompare(b.date)).map((m) => [m.date, m.values]));
+  // ひな形＋月ごとの入力から投資収支Excelを作り直し、実績パフォーマンスのデータを更新する（Excelのbytesも返す）
+  async function rebuildInvestment(inputs = monthInputsRef.current, { save = true } = {}) {
+    const base = await loadInvestmentBase();
+    if (!base) return null;
+    const r = await buildInvestmentWorkbook(base.bytes, inputs || {});
+    const buf = r.bytes.buffer.slice(r.bytes.byteOffset, r.bytes.byteOffset + r.bytes.byteLength);
+    const data = await parseInvestmentExcel(buf, base.meta.fileName);
+    data.autoUpdate = { baseFile: base.meta.fileName, baseLastDate: base.meta.lastDate, added: r.added, updated: r.updated, builtAt: new Date().toISOString(), sig: investmentInputsSig(inputs) };
+    if (save) handleSaveInvestmentPerformance(data);
+    return { ...r, data, base };
+  }
+  // 取り込み（楽天CSV・スクショ・手入力）の値を、その月（月初5日までは前月末）の入力として覚え、Excelを作り直す
+  async function recordInvestmentInput(asOf, values, source, monthEnd = null) {
+    const month = monthEnd || monthColumnFor(asOf || localYMD());
+    if (!month || !values || !Object.keys(values).length) return;
+    const next = mergeMonthInput(monthInputsRef.current, month, values, source, asOf || null);
+    monthInputsRef.current = next; setMonthInputs(next);
+    try { await storage.set("investment_month_inputs", JSON.stringify(next)); scheduleSyncPush(setSyncOk); } catch (e) { /* storage unavailable */ }
+  }
+  function removeInvestmentMonth(month) {
+    const next = { ...monthInputsRef.current }; delete next[month];
+    monthInputsRef.current = next; setMonthInputs(next);
+    storage.set("investment_month_inputs", JSON.stringify(next)).then(() => scheduleSyncPush(setSyncOk)).catch(() => {});
+  }
+  // 入力が変わったら（同期で他の端末の取り込みが届いた場合も）、ひな形のある端末で作り直す
+  useEffect(() => {
+    if (!hydrated || !investmentBaseMeta) return;
+    const sig = investmentInputsSig(monthInputs);
+    if (investmentPerformance?.autoUpdate?.sig === sig) return;
+    if (!Object.keys(monthInputs || {}).length && !investmentPerformance?.autoUpdate) return; // 自動入力がまだ無い（アップロードしたExcelのまま）
+    const t = setTimeout(() => {
+      rebuildInvestment(monthInputs)
+        .then((r) => { if (r) setInvestmentAutoMsg(`投資収支を自動更新しました（${[...r.added.map((d) => `${fmtDateSlash(d)}の列を追加`), ...r.updated.map((d) => `${fmtDateSlash(d)}の列を更新`)].join("・") || "ひな形のまま"}）`); })
+        .catch((e) => setInvestmentAutoMsg(`投資収支の自動更新に失敗しました：${e?.message || e}`));
+    }, 400);
+    return () => clearTimeout(t);
+  }, [hydrated, investmentBaseMeta, monthInputs]); // eslint-disable-line react-hooks/exhaustive-deps
+  async function exportInvestmentExcel() {
+    const r = await rebuildInvestment(monthInputsRef.current, { save: false });
+    if (!r) { setInvestmentAutoMsg("ひな形のExcelがありません。実績パフォーマンスから投資収支Excelを一度アップロードしてください。"); return; }
+    const last = r.lastDate || localYMD();
+    const name = `${last.replace(/-/g, "")}_投資収支表_TOTAL.xlsx`;
+    const blob = new Blob([r.bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    setInvestmentAutoMsg(`${name} を出力しました。`);
   }
   function handleSaveTradeHistory(next) {
     setTradeHistory(next);
@@ -9168,7 +9352,8 @@ export default function DDDashboard() {
   // 「更新」：この口座主の保有データを新CSVの内容に完全同期する（重複銘柄は新データで上書き、新規銘柄は追加、
   // CSVに含まれなくなった銘柄＝売却済み等は削除）。他の口座主のデータ・分類の記憶（overrides）は影響を受けない。
   // asOf: 取り込んだCSVのファイル名から検出したデータ日付（YYYY-MM-DD）。検出できた場合のみその口座主の最新更新日として記憶する。
-  function handleUpdateHoldings(owner, previewRows, asOf) {
+  function handleUpdateHoldings(owner, previewRows, asOf, csvSummary = null) {
+    recordRakutenSummary(owner, asOf, csvSummary);
     setHoldings((prev) => {
       const incoming = previewRows.map((r) => ({ ...r, owner, id: r.id ?? genId() }));
       const kept = prev.filter((h) => h.owner !== owner);
@@ -9197,6 +9382,8 @@ export default function DDDashboard() {
     });
     setHoldingsSource("imported");
     if (summary) setBrokerSummaries((prev) => { const next = { ...prev, [broker.key]: summary }; persistBrokerSummaries(next); return next; });
+    // 投資収支Excelの自動更新（moomoo・iDeCo・大和コネクト証券・Coincheckの評価額・評価損益）
+    if (summary) recordInvestmentInput(summary.asOf || localYMD(), brokerInputs(broker.key, summary), broker.key);
     // 口座の更新日：画面に基準日があればその日付、無ければ登録日
     const date = summary?.asOf || localYMD();
     setHoldingsAsOf((prev) => { const next = { ...prev, [broker.owner]: date }; persistHoldingsAsOf(next); return next; });
@@ -9204,7 +9391,14 @@ export default function DDDashboard() {
     setBrokerHoldingHistory((prev) => { const next = appendHoldingSnapshot(prev, broker.key, date, incoming); persistBrokerHoldingHistory(next); return next; });
   }
   // 「初期化」：既存の保有資産データ・分類の記憶（overrides）を全て消去し、このCSVの内容のみで作り直す。
-  function handleResetAndImportHoldings(owner, previewRows, asOf) {
+  // 楽天証券の残高CSVの■資産合計欄 → 投資収支Excelの楽天（私／妻）の列
+  function recordRakutenSummary(owner, asOf, csvSummary) {
+    if (!csvSummary) return;
+    const who = owner === "楽天(shin)" ? "shin" : owner === "楽天(saki)" ? "saki" : null;
+    if (who) recordInvestmentInput(asOf || localYMD(), rakutenInputs(who, csvSummary), `rakuten:${who}`);
+  }
+  function handleResetAndImportHoldings(owner, previewRows, asOf, csvSummary = null) {
+    recordRakutenSummary(owner, asOf, csvSummary);
     const incoming = previewRows.map((r) => ({ ...r, owner, id: r.id ?? genId() }));
     setHoldings(incoming);
     persistHoldings(incoming);
@@ -9614,7 +9808,8 @@ export default function DDDashboard() {
       {modal?.type === "rank" && <FullScreenModal title={`${modal.rank}ランクの保有銘柄`} onClose={() => setModal(null)}><RankHoldingsContent rank={modal.rank} holdings={holdings} onEditHolding={handleHoldingFieldEdit} onDeleteHolding={handleDeleteHolding} /></FullScreenModal>}
       {modal?.type === "crash" && <FullScreenModal title={`${crashDisplayName(modal.crash)}（${modal.crash.start} 〜）と現状の比較`} onClose={() => setModal(null)}><CrashModalContent crash={crashPool.find((c) => c.id === modal.crash.id) ?? modal.crash} daysSinceATH={d.daysSinceATH} currentDD={d.currentDD} currentEpisodeCurve={d.currentEpisodeCurve} qqqFull={dQqq?.FULL ?? null} goldFull={goldSeries} allCrashes={historicalCrashes} onJump={(c) => setModal({ type: "crash", crash: c })} /></FullScreenModal>}
       {modal?.type === "ddChart" && <FullScreenModal title={chartSourceTitle(chartSource)} onClose={() => setModal(null)}><DDChartModalContent initialTab={chartTab} chartData={chartData} rangeDays={rangeDays} d={d} hidden={hidden} toggle={toggle} period={period} setPeriod={setPeriod} periodStats={periodStats} historicalCrashes={historicalCrashes} selectedCrash={selectedCrash} onSelectCrash={handleSelectCrash} comparisonData={comparisonData} hiddenCrash={hiddenCrash} toggleCrash={toggleCrash} crashLegendItems={crashLegendItems} dQqq={dQqq} qqqChartData={qqqChartData} qqqRangeDays={qqqRangeDays} qqqPeriodStats={qqqPeriodStats} goldView={goldView} sourceViews={sourceViews} chartSources={chartSources} onToggleChartSource={toggleChartSource} yearCompare={yearCompare} setYearCompare={setYearCompare} /></FullScreenModal>}
-      {modal?.type === "dataInput" && <DataInputModal onClose={() => setModal(null)} synthetic={sp500Synthetic} qqqSynthetic={qqqSynthetic} nkxSeries={nkxSeries} onImportNkx={(rows) => handleApplyNkx(rows)} rawSeries={rawSeries} onReplace={handleReplace} onAppend={handleAppend} onReset={handleReset} source={dataSource} holdings={holdings} onUpdateHoldings={handleUpdateHoldings} onResetAndImportHoldings={handleResetAndImportHoldings} onResetHoldings={handleResetHoldings} holdingsSource={holdingsSource} overrides={overrides} categoryDefaultRanks={categoryDefaultRanks} onCategoryDefaultRankChange={handleCategoryDefaultRankChange} vooQqqSeries={vooQqqSeries} onAppendVooQqq={handleAppendVooQqq} onImportVooQqq={handleImportVooQqq} onApplyApiGold={handleApplyApiGold} onApplyApiSoxl={handleApplyApiSoxl} onResetVooQqqField={handleResetVooQqqField} virtualAggregateLabels={virtualAggregateLabels} onRegisterBrokerHoldings={handleRegisterBrokerHoldings} brokerSummaries={brokerSummaries} />}
+      {modal?.type === "dataInput" && <DataInputModal onClose={() => setModal(null)} synthetic={sp500Synthetic} qqqSynthetic={qqqSynthetic} nkxSeries={nkxSeries} onImportNkx={(rows) => handleApplyNkx(rows)} rawSeries={rawSeries} onReplace={handleReplace} onAppend={handleAppend} onReset={handleReset} source={dataSource} holdings={holdings} onUpdateHoldings={handleUpdateHoldings} onResetAndImportHoldings={handleResetAndImportHoldings} onResetHoldings={handleResetHoldings} holdingsSource={holdingsSource} overrides={overrides} categoryDefaultRanks={categoryDefaultRanks} onCategoryDefaultRankChange={handleCategoryDefaultRankChange} vooQqqSeries={vooQqqSeries} onAppendVooQqq={handleAppendVooQqq} onImportVooQqq={handleImportVooQqq} onApplyApiGold={handleApplyApiGold} onApplyApiSoxl={handleApplyApiSoxl} onResetVooQqqField={handleResetVooQqqField} virtualAggregateLabels={virtualAggregateLabels} onRegisterBrokerHoldings={handleRegisterBrokerHoldings} brokerSummaries={brokerSummaries}
+        investmentAuto={{ baseMeta: investmentBaseMeta, inputs: monthInputs, data: investmentPerformance, message: investmentAutoMsg, onSaveManual: (month, values) => recordInvestmentInput(null, values, "manual", month), onRemoveMonth: removeInvestmentMonth, onExport: exportInvestmentExcel, onRebuild: () => rebuildInvestment().then((r) => setInvestmentAutoMsg(r ? "作り直しました。" : "ひな形のExcelがありません。")).catch((e) => setInvestmentAutoMsg(`作り直せませんでした：${e?.message || e}`)) }} />}
       {modal?.type === "checkpointSettings" && <FullScreenModal title="チェックポイント設定" onClose={() => setModal(null)}><CheckpointSettingsContent checkpoints={checkpoints} onCheckpointChange={handleCheckpointChange} holdings={holdings} /></FullScreenModal>}
       {modal?.type === "analogFinder" && <FullScreenModal title="類似局面サーチ（過去の似た値動きとその後）" onClose={() => setModal(null)}><AnalogFinderPanel result={analogResult} instrumentLabel="S&P500" /></FullScreenModal>}
       {modal?.type === "bottomScore" && <FullScreenModal title={activeBottom.hold.applicable ? `${activeBottomLabel}底値判定：${bottomLabel(activeBottomFull, activeBottom.hold.state)} が底値として確定する確率（${activeBottomLabel}実績から都度算出）` : `${activeBottomLabel}底値判定（${activeBottomLabel}実績から都度算出）`} onClose={() => setModal(null)}><BottomScoreModalContent bottom={activeBottom} FULL={activeBottomFull} instrumentLabel={activeBottomLabel} qqqGapStats={qqqGapStats} currentQqqDD={dQqq?.currentDD ?? null} /></FullScreenModal>}

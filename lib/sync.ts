@@ -25,6 +25,8 @@ export const SYNC_KEYS = [
   "rsi_trigger_settings",
   "nikkei_price_history",
   "trial_purchases",
+  // 投資収支Excelの自動更新：月ごとの入力（楽天CSV・スクショ・手入力）。ひな形のExcel（investment_excel_base）はPCだけに置くため同期しない
+  "investment_month_inputs",
 ] as const;
 
 const SYNC_API_URL = "https://stock-prices.shinichiogasawara0103.workers.dev/sync";
