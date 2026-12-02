@@ -9216,10 +9216,9 @@ export default function DDDashboard() {
     if (!hydrated || !investmentBaseMeta) return;
     const sig = investmentInputsSig(monthInputs);
     if (investmentPerformance?.autoUpdate?.sig === sig) return;
-    if (!Object.keys(monthInputs || {}).length && !investmentPerformance?.autoUpdate) return; // 自動入力がまだ無い（アップロードしたExcelのまま）
     const t = setTimeout(() => {
       rebuildInvestment(monthInputs)
-        .then((r) => { if (r) setInvestmentAutoMsg(`投資収支を自動更新しました（${[...r.added.map((d) => `${fmtDateSlash(d)}の列を追加`), ...r.updated.map((d) => `${fmtDateSlash(d)}の列を更新`)].join("・") || "ひな形のまま"}）`); })
+        .then((r) => { if (r) setInvestmentAutoMsg(`投資収支を自動更新しました（${[...r.added.map((d) => `${fmtDateSlash(d)}の列を追加`), ...r.updated.map((d) => `${fmtDateSlash(d)}の列を更新`), ...(r.xirrExpanded ? ["XIRR計算シートを全入金分に拡張"] : [])].join("・") || "ひな形のまま"}）`); })
         .catch((e) => setInvestmentAutoMsg(`投資収支の自動更新に失敗しました：${e?.message || e}`));
     }, 400);
     return () => clearTimeout(t);

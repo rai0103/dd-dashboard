@@ -306,7 +306,7 @@ function recalc(book: Book, dirty: Dirty) {
   }
 }
 
-export interface BuildResult { bytes: Uint8Array; added: string[]; updated: string[]; skipped: string[]; lastDate: string | null }
+export interface BuildResult { bytes: Uint8Array; added: string[]; updated: string[]; skipped: string[]; lastDate: string | null; xirrExpanded?: boolean }
 
 /**
  * ひな形のExcelに、月ごとの入力を反映した列を書き足す（ひな形の最後の月と同じ月は、その列を書き換える）。
@@ -331,6 +331,10 @@ export async function buildInvestmentWorkbook(template: ArrayBuffer | Uint8Array
   const totalSummaryRow = totalSheet ? findLabelRow(book, totalSheet, "【最新時点サマリー】") : null;
 
   const months = Object.values(inputs).filter((m) => m && /^\d{4}-\d{2}-\d{2}$/.test(m.date)).sort((a, b) => a.date.localeCompare(b.date));
+  // XIRR計算シート：入金の行が足りなければ（ひな形は75回分まで）、列数＋余裕のある行数で作り直す
+  const origLastCol = last.col;
+  const finalCols = cols.length + months.filter((m) => m.date > last.date).length;
+  const xirrRebuilt = xirrSheet ? ensureXirrCapacity(book, finalCols, cols[cols.length - 1].col, dirty) : false;
   for (const m of months) {
     if (m.date < last.date) { skipped.push(m.date); continue; }
     let col = last.col;
@@ -378,7 +382,7 @@ export async function buildInvestmentWorkbook(template: ArrayBuffer | Uint8Array
       setNumber(book, MAIN, col, r, v, getCell(main, col - 1, r));
     }
   }
-  if (!added.length && !updated.length) return { bytes: template instanceof Uint8Array ? template : new Uint8Array(template), added, updated, skipped, lastDate: last.date };
+  if (!added.length && !updated.length && !xirrRebuilt) return { bytes: template instanceof Uint8Array ? template : new Uint8Array(template), added, updated, skipped, lastDate: last.date, xirrExpanded: false };
 
   // 暦年別リターン：新しい年の列を足したら、その年の行を前の年の行から作る（例：2027年1月の列を足したら2027年の行）
   if (totalSheet && totalSummaryRow != null) addCalendarYearRow(book, Number(last.date.slice(0, 4)), totalSummaryRow, dirty);
@@ -396,6 +400,13 @@ export async function buildInvestmentWorkbook(template: ArrayBuffer | Uint8Array
   for (const [r, row] of main.rows) for (const [c, cell] of row.cells) if (cell.f && (c > last.col || r >= planRow)) dirty.add(dk(MAIN, c, r));
   recalc(book, dirty);
 
+  // 列幅：日付の列まで掛かっている幅の指定を、足した列まで延ばす
+  if (last.col > origLastCol) {
+    for (const name of [MAIN, TOTAL, XIRR]) {
+      const sh = book.sheets[name];
+      if (sh) sh.head = sh.head.replace(/<col\b([^>]*?)min="(\d+)"([^>]*?)max="(\d+)"/g, (m0, a, mn, b, mx) => (Number(mx) >= origLastCol && Number(mx) < last.col && Number(mn) <= origLastCol ? `<col${a}min="${mn}"${b}max="${last.col}"` : m0));
+    }
+  }
   // 書き出し：シートXML・寸法・calcChain（削除）・再計算フラグ
   for (const name of [MAIN, TOTAL, XIRR]) {
     const s = book.sheets[name];
@@ -411,7 +422,7 @@ export async function buildInvestmentWorkbook(template: ArrayBuffer | Uint8Array
     ? wbXml.replace(/<calcPr\b([^>]*?)\/?>(?:<\/calcPr>)?/, (_m, a) => `<calcPr${a.replace(/\s*fullCalcOnLoad="[^"]*"/, "")} fullCalcOnLoad="1"/>`)
     : wbXml.replace("</workbook>", '<calcPr fullCalcOnLoad="1"/></workbook>');
   book.entries.set("xl/workbook.xml", bytesOf(wb2));
-  return { bytes: await zip(book.entries), added, updated, skipped, lastDate: last.date };
+  return { bytes: await zip(book.entries), added, updated, skipped, lastDate: last.date, xirrExpanded: xirrRebuilt };
 }
 
 function addCalendarYearRow(book: Book, year: number, summaryRow: number, dirty: Dirty) {
@@ -437,6 +448,93 @@ function addCalendarYearRow(book: Book, year: number, summaryRow: number, dirty:
         setCell(t, c, dst, { attrs: { ...attrs, t: "inlineStr" }, f: null, v: null, inner: `<is><t>${text.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</t></is>` });
         setCell(t, c, src, { attrs, f: null, v: null, inner: null });
       }
+    }
+  }
+}
+
+/**
+ * XIRR計算シートを、入金の行数に余裕を持たせて作り直す（ひな形は75回分の入金までしか式が無く、76回目以降の入金がXIRRに入らなかった）。
+ * 各列＝その日時点までの入出金（TOTAL指標の期間純入金と入金日）と最後の総資産から XIRR を求める、という作りは同じ。
+ * 使っていない行の日付は空（＝1900年）ではなくその列の日付にする（Excelは開始日より前の日付があるとXIRRがエラーになるため）。
+ * 行が足りていれば何もしない（false）。作り直したら、参照しているTOTAL指標の行（XIRRの結果）も新しい行に向ける。
+ */
+const XIRR_MIN_ROWS = 240; // 月1回で20年分
+function ensureXirrCapacity(book: Book, neededCols: number, dataLastCol: number, dirty: Dirty): boolean {
+  const x = book.sheets[XIRR];
+  const firstFlow = (() => { for (let r = 1; r < 50; r++) if (cellNumber(getCell(x, 1, r)) === 1) return r; return null; })();
+  if (firstFlow == null) return false;
+  let k = 0; while (cellNumber(getCell(x, 1, firstFlow + k)) === k + 1) k++;
+  const masters = sharedMasters(x);
+  const sample = formulaOf(x, masters, 2, firstFlow) ?? "";
+  const narrow = /\$B\$\d+:\$BX\$\d+/.test(sample);
+  if (k >= neededCols + 12 && !narrow) return false;
+  const K = Math.max(XIRR_MIN_ROWS, Math.ceil((neededCols + 60) / 12) * 12);
+  // 元の行の見出し・書式を控える
+  const oldFinal = firstFlow + k; // 最後の総資産の行
+  const labelRows = [...x.rows.keys()].filter((r) => r > oldFinal).sort((a, b) => a - b).filter((r) => hasContent(getCell(x, 1, r)));
+  const dateHeadOld = labelRows.find((r) => cellNumber(getCell(x, 1, r)) == null) ?? oldFinal + 3; // 「▼ 日付」
+  const firstDateOld = dateHeadOld + 1;
+  const endDateOld = firstDateOld + k; // 「終点の日付」
+  const resultOld = labelRows.filter((r) => cellNumber(getCell(x, 1, r)) == null && r > endDateOld)[0] ?? endDateOld + 3; // 「年率XIRR（結果）」
+  const keep = (r: number) => ({ a: getCell(x, 1, r), style: getCell(x, 2, r)?.attrs.s });
+  const flowS = keep(firstFlow), finalS = keep(oldFinal), headS = keep(dateHeadOld), dateS = keep(firstDateOld), endS = keep(endDateOld), resS = keep(resultOld);
+  const lastCol = Math.max(...[...(x.rows.get(firstFlow - 2)?.cells.keys() ?? [2])]); // 日付（終点）の行の最後の列
+  const colsUsed = Math.max(lastCol, dataLastCol);
+  // 4行目より下を消して作り直す
+  for (const r of [...x.rows.keys()]) if (r >= firstFlow) x.rows.delete(r);
+  const F = firstFlow + K, H = F + 3, D1 = H + 1, E = H + K + 1, R = E + 3;
+  const style = (s?: string) => (s ? { s } : {});
+  const arr = (col: number, row: number, text: string, s?: string) => { setCell(x, col, row, { attrs: style(s), f: { attrs: { t: "array", ref: `${numToCol(col)}${row}` }, text }, v: null, inner: null }); dirty.add(dk(XIRR, col, row)); };
+  const plain = (col: number, row: number, text: string, s?: string) => { setCell(x, col, row, { attrs: style(s), f: { attrs: {}, text }, v: null, inner: null }); dirty.add(dk(XIRR, col, row)); };
+  const label = (row: number, c: Cell | null) => { if (c) setCell(x, 1, row, { ...c, attrs: { ...c.attrs }, f: null }); };
+  for (let i = 1; i <= K; i++) {
+    setCell(x, 1, firstFlow + i - 1, { attrs: style(flowS.a?.attrs.s), f: null, v: String(i), inner: null });
+    setCell(x, 1, D1 + i - 1, { attrs: style(dateS.a?.attrs.s), f: null, v: String(i), inner: null });
+  }
+  label(F, finalS.a); label(H, headS.a); label(E, endS.a); label(R, resS.a);
+  const noRow = firstFlow - 2; // 終点No.（COLUMN()-1）
+  const dateRow = firstFlow - 3; // 日付（終点）
+  for (let c = 2; c <= colsUsed; c++) {
+    const L = numToCol(c);
+    for (let i = 1; i <= K; i++) {
+      const r = firstFlow + i - 1, rd = D1 + i - 1;
+      arr(c, r, `IF($A${r}&lt;=${L}$${noRow},-INDEX(TOTAL指標!$B$5:$BXX$5,$A${r}),0)`, flowS.style);
+      arr(c, rd, `IF($A${rd}&lt;=${L}$${noRow},INDEX(TOTAL指標!$B$12:$BXX$12,$A${rd}),${L}$${dateRow})`, dateS.style);
+    }
+    arr(c, F, `INDEX(TOTAL指標!$B$3:$BXX$3,${L}$${noRow})`, finalS.style);
+    plain(c, E, `${L}${dateRow}`, endS.style);
+    plain(c, R, `IFERROR(XIRR(${L}${firstFlow}:${L}${F},${L}${D1}:${L}${E},0.1),0)`, resS.style);
+  }
+  // TOTAL指標の「年率リターン（XIRR）」：XIRR計算!XX(旧結果行) → 新しい結果行。値も計算し直す
+  const t = book.sheets[TOTAL];
+  if (t) {
+    const tm = sharedMasters(t);
+    const changedRows = new Set<number>();
+    for (const [r, row] of t.rows) for (const [c, cell] of row.cells) {
+      const f = formulaOf(t, tm, c, r);
+      if (!f || !f.includes(`${XIRR}!`)) continue;
+      const nf = f.replace(new RegExp(`(${XIRR}!\\$?[A-Z]{1,3}\\$?)${resultOld}(?!\\d)`, "g"), `$1${R}`);
+      cell.f = { attrs: {}, text: nf };
+      dirty.add(dk(TOTAL, c, r));
+      changedRows.add(r);
+    }
+    // この行を参照しているTOTAL指標・Sheet1のセルも計算し直す（サマリー・利回り）
+    for (const r of changedRows) markDependents(book, TOTAL, r, dirty);
+  }
+  return true;
+}
+/** あるシートの行を参照している数式セル（同じシートの相対参照・他シートからの参照）を dirty にする */
+function markDependents(book: Book, sheetName: string, row: number, dirty: Dirty) {
+  const re = new RegExp(`(^|[^A-Za-z0-9_])\\$?[A-Z]{1,3}\\$?${row}(?!\\d)`);
+  for (const name of [MAIN, TOTAL]) {
+    const s = book.sheets[name];
+    if (!s) continue;
+    const ms = sharedMasters(s);
+    for (const [r, rw] of s.rows) for (const [c, cell] of rw.cells) {
+      if (!cell.f) continue;
+      const f = formulaOf(s, ms, c, r) ?? "";
+      const cross = name !== sheetName ? f.includes(`${sheetName}!`) && new RegExp(`${sheetName}!\\$?[A-Z]{1,3}\\$?${row}(?!\\d)`).test(f) : re.test(f.replace(/[^\s!]+![$A-Z0-9:]+/g, ""));
+      if (cross) dirty.add(dk(name, c, r));
     }
   }
 }

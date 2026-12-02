@@ -120,3 +120,59 @@ test("ひな形に月の列を足す：数式は相対参照をずらしてコ�
   assert.equal(getCell(s1b, 3, 4)?.v, "115");
   assert.equal(getCell(s1b, 3, 7)?.v, "230");
 });
+
+test("XIRR計算シート：入金の行が足りなければ作り直し、使わない行の日付は終点の日付にする", async () => {
+  // 列3つ（入金3回）に対して行が2つしかないひな形
+  const { zip: z, bytesOf: b } = await import("./zipLite.ts");
+  const d = excelSerial;
+  const c = (r: string, inner: string, attrs = "") => `<c r="${r}"${attrs}>${inner}</c>`;
+  const n = (r: string, v: number) => c(r, `<v>${v}</v>`);
+  const f = (r: string, ff: string) => c(r, `<f>${ff}</f>`);
+  const s = (r: string, i: number) => c(r, `<v>${i}</v>`, ' t="s"');
+  const ws = (rows: string[]) => `<worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`;
+  const dates = ["2020-01-31", "2020-12-31", "2021-12-31"];
+  const sheet1 = ws([`<row r="1">${n("A1", d("2020-01-01"))}${dates.map((x, i) => n(`${String.fromCharCode(66 + i)}1`, d(x))).join("")}</row>`]);
+  // TOTAL指標：1行目 日付、3行目 総資産、5行目 期間純入金、12行目 入金日、16行目 XIRR、20行目 サマリー見出し
+  const total = ws([
+    `<row r="1">${s("A1", 0)}${dates.map((x, i) => n(`${String.fromCharCode(66 + i)}1`, d(x))).join("")}</row>`,
+    `<row r="3">${[100, 220, 400].map((v, i) => n(`${String.fromCharCode(66 + i)}3`, v)).join("")}</row>`,
+    `<row r="5">${[100, 100, 100].map((v, i) => n(`${String.fromCharCode(66 + i)}5`, v)).join("")}</row>`,
+    `<row r="12">${[d("2020-01-01"), d("2020-07-01"), d("2021-07-01")].map((v, i) => n(`${String.fromCharCode(66 + i)}12`, v)).join("")}</row>`,
+    `<row r="16">${["B", "C", "D"].map((L) => f(`${L}16`, `XIRR計算!${L}12`)).join("")}</row>`,
+    `<row r="20">${s("A20", 1)}</row>`,
+  ]);
+  const xirr = ws([
+    `<row r="2">${["B", "C", "D"].map((L, i) => c(`${L}2`, `<f>TOTAL指標!${L}1</f><v>${d(dates[i])}</v>`)).join("")}</row>`,
+    `<row r="3">${["B", "C", "D"].map((L, i) => c(`${L}3`, `<f>COLUMN()-1</f><v>${i + 1}</v>`)).join("")}</row>`,
+    `<row r="5">${n("A5", 1)}${["B", "C", "D"].map((L) => f(`${L}5`, `IF($A5&lt;=${L}$3,-INDEX(TOTAL指標!$B$5:$BX$5,$A5),0)`)).join("")}</row>`,
+    `<row r="6">${n("A6", 2)}${["B", "C", "D"].map((L) => f(`${L}6`, `IF($A6&lt;=${L}$3,-INDEX(TOTAL指標!$B$5:$BX$5,$A6),0)`)).join("")}</row>`,
+    `<row r="7">${s("A7", 2)}${["B", "C", "D"].map((L) => f(`${L}7`, `INDEX(TOTAL指標!$B$3:$BX$3,${L}$3)`)).join("")}</row>`,
+    `<row r="8">${s("A8", 3)}</row>`,
+    `<row r="9">${n("A9", 1)}${["B", "C", "D"].map((L) => f(`${L}9`, `INDEX(TOTAL指標!$B$12:$BX$12,$A9)`)).join("")}</row>`,
+    `<row r="10">${n("A10", 2)}${["B", "C", "D"].map((L) => f(`${L}10`, `INDEX(TOTAL指標!$B$12:$BX$12,$A10)`)).join("")}</row>`,
+    `<row r="11">${s("A11", 4)}${["B", "C", "D"].map((L) => f(`${L}11`, `${L}2`)).join("")}</row>`,
+    `<row r="12">${s("A12", 5)}${["B", "C", "D"].map((L) => f(`${L}12`, `IFERROR(XIRR(${L}5:${L}7,${L}9:${L}11,0.1),0)`)).join("")}</row>`,
+  ]);
+  const tpl = await z(new Map([
+    ["xl/workbook.xml", b('<workbook><sheets><sheet name="Sheet1" r:id="rId1"/><sheet name="TOTAL指標" r:id="rId2"/><sheet name="XIRR計算" r:id="rId3"/></sheets></workbook>')],
+    ["xl/_rels/workbook.xml.rels", b('<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Target="worksheets/sheet3.xml"/></Relationships>')],
+    ["xl/sharedStrings.xml", b("<sst><si><t>日付</t></si><si><t>【最新時点サマリー】</t></si><si><t>最終評価額</t></si><si><t>▼ 日付</t></si><si><t>最終評価日</t></si><si><t>年率XIRR（結果）</t></si></sst>")],
+    ["xl/worksheets/sheet1.xml", b(sheet1)], ["xl/worksheets/sheet2.xml", b(total)], ["xl/worksheets/sheet3.xml", b(xirr)],
+  ]));
+  const r = await buildInvestmentWorkbook(tpl, {});
+  assert.equal(r.xirrExpanded, true);
+  const e = await unzip(r.bytes);
+  const x = parseSheet(textOf(e.get("xl/worksheets/sheet3.xml")!)), t = parseSheet(textOf(e.get("xl/worksheets/sheet2.xml")!));
+  // 240行に増え、結果の行（5+240=245行目が最終評価額、+3が日付見出し…）をTOTAL指標が参照する
+  const resultRow = 5 + 240 + 3 + 1 + 240 + 3;
+  assert.equal(getCell(t, 4, 16)?.f?.text, `XIRR計算!D${resultRow}`);
+  assert.match(getCell(x, 4, 5)?.f?.text ?? "", /\$BXX\$5/);
+  // 3列目（入金3回：2020/1/1・2020/7/1・2021/7/1に各100、2021/12/31に400）のXIRRが、全入金を使った値になる
+  const v = Number(getCell(t, 4, 16)?.v);
+  const flows = [[-100, d("2020-01-01")], [-100, d("2020-07-01")], [-100, d("2021-07-01")], [400, d("2021-12-31")]];
+  const npv = (rate: number) => flows.reduce((s2, [a, dd]) => s2 + a / Math.pow(1 + rate, (dd - flows[0][1]) / 365), 0);
+  assert.ok(Math.abs(npv(v)) < 1e-4, `XIRR=${v}`);
+  // 2回目以降は作り直さない
+  const r2 = await buildInvestmentWorkbook(r.bytes, {});
+  assert.equal(r2.xirrExpanded, false);
+});

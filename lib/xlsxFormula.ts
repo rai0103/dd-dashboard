@@ -177,7 +177,17 @@ function evalFn(name: string, args: Node[], ctx: XlContext): XlValue {
     case "ISNUMBER": try { return typeof ev(0) === "number"; } catch { return false; }
     case "ROUNDDOWN": { const v = num(ev(0)), d = num(ev(1)); if (d < 0) { const f = Math.pow(10, -d); return Math.trunc(v / f) * f; } const f = Math.pow(10, d); return Math.trunc(v * f) / f; }
     case "ROUND": { const v = num(ev(0)), d = num(ev(1)); if (d < 0) { const f = Math.pow(10, -d); return Math.sign(v) * Math.round(Math.abs(v) / f) * f; } const f = Math.pow(10, d); return Math.sign(v) * Math.round(Math.abs(v) * f) / f; }
-    case "INDEX": { const arr = flat(ev(0)); const i = num(ev(1)); if (i < 1 || i > arr.length || !Number.isInteger(i)) throw new XlError("#REF!"); return arr[i - 1]; }
+    case "INDEX": {
+      const i = num(ev(1));
+      const a = args[0];
+      // 範囲の参照なら、その1セルだけを読む（広い範囲を毎回並べないため）
+      if (a && a.k === "ref" && (a.r1 === a.r2 || a.c1 === a.c2)) {
+        const len = a.r1 === a.r2 ? a.c2 - a.c1 + 1 : a.r2 - a.r1 + 1;
+        if (i < 1 || i > len || !Number.isInteger(i)) throw new XlError("#REF!");
+        return a.r1 === a.r2 ? ctx.get(a.sheet ?? ctx.sheet, a.c1 + i - 1, a.r1) : ctx.get(a.sheet ?? ctx.sheet, a.c1, a.r1 + i - 1);
+      }
+      const arr = flat(ev(0)); if (i < 1 || i > arr.length || !Number.isInteger(i)) throw new XlError("#REF!"); return arr[i - 1];
+    }
     case "COUNT": return args.reduce((s, _, i) => s + flat(ev(i)).filter((x) => typeof x === "number").length, 0);
     case "MATCH": {
       const x = num(ev(0)); const arr = flat(ev(1)); const type = args.length > 2 ? num(ev(2)) : 1;
