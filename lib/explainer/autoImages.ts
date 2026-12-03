@@ -65,3 +65,29 @@ export function spreadPick(free: number[], count: number): number[] {
   for (let j = 0; j < k; j++) out.push(free[Math.min(free.length - 1, Math.floor(step * j + step / 2))]);
   return out;
 }
+
+/** 背景を敷かない場面：章の扉（段落）・参考資料と、画像に差し替えた場面・実データの固定場面 */
+const NO_BG = new Set(['chapter', 'sources']);
+export function canHaveBackground(sc: Pick<ExplainerScene, 'visual' | 'fixedKey' | 'imageId'>): boolean {
+  return !sc.fixedKey && !NO_BG.has(sc.visual.kind) && sc.visual.kind !== 'image' && !sc.imageId;
+}
+
+/**
+ * 背景（フリー素材の写真）を敷く場面の番号を選ぶ。share（0〜1）は、章の扉・参考資料を除いた全スライドに占める「背景ありスライド」の割合。
+ * すでに背景のある場面も数え、足りない分だけ、画像のない場面から動画全体に散らばるように選ぶ。
+ */
+export function pickBackgroundScenes(scenes: Pick<ExplainerScene, 'visual' | 'fixedKey' | 'imageId' | 'bgImageId'>[], share: number): number[] {
+  const base = scenes.filter((s) => !NO_BG.has(s.visual.kind));
+  const want = Math.round(base.length * Math.max(0, Math.min(1, share)));
+  const have = scenes.filter((s) => s.bgImageId).length;
+  const free = scenes.map((s, i) => ({ s, i })).filter((x) => canHaveBackground(x.s) && !x.s.bgImageId).map((x) => x.i);
+  return spreadPick(free, want - have);
+}
+
+/** 背景の写真を探す語：人物がいれば人物、いなければ地名・建物名・組織などからランダムに1つ */
+export function chooseBackgroundSubject<T extends { kind: string }>(names: T[], random: () => number = Math.random): T | null {
+  if (!names.length) return null;
+  const person = names.find((n) => n.kind === 'person');
+  if (person) return person;
+  return names[Math.min(names.length - 1, Math.floor(random() * names.length))];
+}

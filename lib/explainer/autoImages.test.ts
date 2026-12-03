@@ -35,3 +35,17 @@ test('spreadPick：空いている場面から、動画全体に散らして選�
   assert.deepEqual(spreadPick([3, 5], 5), [3, 5]);
   assert.deepEqual(spreadPick([], 2), []);
 });
+
+test('背景を敷く場面：章の扉・参考資料・画像の場面は除き、全スライドに占める割合で散らして選ぶ', async () => {
+  const { pickBackgroundScenes, chooseBackgroundSubject } = await import('./autoImages.ts');
+  const sc = (kind: string, extra: any = {}) => ({ visual: { kind } as any, ...extra });
+  const list = [sc('title'), sc('chapter'), sc('bullets'), sc('image', { imageId: 'x' }), sc('bar'), sc('bullets'), sc('chapter'), sc('compare'), sc('bullets'), sc('summary'), sc('sources')];
+  // 章の扉2・参考資料1を除いた8枚の50% → 4枚
+  const got = pickBackgroundScenes(list, 0.5);
+  assert.equal(got.length, 4);
+  assert.ok(got.every((i) => !['chapter', 'sources', 'image'].includes(list[i].visual.kind)));
+  assert.deepEqual(pickBackgroundScenes(list.map((s, i) => (i === 2 || i === 5 || i === 7 || i === 8 ? { ...s, bgImageId: 'b' } : s)), 0.5), []);
+  assert.equal(chooseBackgroundSubject([{ kind: 'place', n: 1 }, { kind: 'person', n: 2 }])?.n, 2);
+  assert.equal(chooseBackgroundSubject([{ kind: 'place', n: 1 }, { kind: 'org', n: 2 }], () => 0.9)?.n, 2);
+  assert.equal(chooseBackgroundSubject([]), null);
+});

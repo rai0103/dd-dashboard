@@ -1063,6 +1063,66 @@ export async function extractImageSearchNames(texts: string[], signal?: AbortSig
   }
 }
 
+/**
+ * スライドの背景の写真を探す固有名詞を、場面ごとにまとめて取り出す（1回のAI呼び出し）。
+ * 戻り値：場面のkey → 候補（人物・建物・地名・組織など。queryは画像検索にそのまま使う語）。AIが使えないときは簡易な抽出で代わりにする。
+ */
+export async function planBackgroundSubjects(items: { key: string; text: string }[], signal?: AbortSignal): Promise<Map<string, ImageSearchName[]>> {
+  const out = new Map<string, ImageSearchName[]>();
+  const fallback = () => { for (const it of items) out.set(it.key, findProperNouns([it.text]).map((n) => ({ name: n, kind: 'other' as const, query: n }))); return out; };
+  if (!items.length) return out;
+  try {
+    const r = await callTool<any>({
+      system: [{ type: 'text', text: 'あなたは報道写真の調査担当です。' }],
+      content: [{ type: 'text', text: [
+        '次の各スライドの文から、実在の人物名・建物名・地名・組織名（企業・国・機関）・固有名詞を、背景の写真を探す候補として挙げてください（各スライド最大4個）。',
+        'name は文中の書き方、kind は person／building／place／org／other、query は画像検索にそのまま入れる語（人物はフルネーム、建物・本社は「〇〇 本社」など。必要なら英語表記）。',
+        '一般名詞・抽象的な語（インフレ・株価・決算・シェアなど）は含めない。該当が無いスライドは names を空にする。',
+        ...items.map((it) => `【key=${it.key}】${it.text.replace(/\s+/g, ' ').slice(0, 400)}`),
+      ].join('\n') }],
+      toolName: 'background_subjects',
+      toolDescription: 'スライドごとに、背景の写真を探す固有名詞の候補を返す。',
+      inputSchema: { type: 'object', properties: { slides: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, names: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, kind: { type: 'string', enum: ['person', 'building', 'place', 'org', 'other'] }, query: { type: 'string' } }, required: ['name', 'kind', 'query'] } } }, required: ['key', 'names'] } } }, required: ['slides'] },
+      maxTokens: Math.min(8000, 400 + items.length * 220),
+      signal,
+    });
+    for (const sl of Array.isArray(r?.slides) ? r.slides : []) {
+      const names = (Array.isArray(sl?.names) ? sl.names : [])
+        .map((x: any) => ({ name: String(x?.name || '').trim().slice(0, 40), kind: (['person', 'building', 'place', 'org'].includes(x?.kind) ? x.kind : 'other') as ImageSearchName['kind'], query: String(x?.query || x?.name || '').trim().slice(0, 60) }))
+        .filter((x: ImageSearchName) => x.name && x.query);
+      out.set(String(sl?.key ?? ''), names.slice(0, 4));
+    }
+    return out;
+  } catch (e: any) {
+    if (e?.code === 'ABORTED') throw e;
+    return fallback();
+  }
+}
+
+/**
+ * 動画全体の主要なテーマを、フリー素材の画像検索に使う短い語にする（固有名詞を優先。無ければ主題の名詞。例：「エヌビディア」「太陽光パネル」）。
+ * AIが使えないときは、タイトル・テーマの固有名詞、無ければテーマの先頭の語。
+ */
+export async function themeSearchQuery(title: string, topic: string, signal?: AbortSignal): Promise<string> {
+  const local = () => findProperNouns([topic, title])[0] || String(topic || title).replace(/[「」『』【】｜|]/g, ' ').trim().split(/[\s　、。・]/)[0].slice(0, 20);
+  try {
+    const r = await callTool<any>({
+      system: [{ type: 'text', text: 'あなたは報道写真の調査担当です。' }],
+      content: [{ type: 'text', text: `動画のタイトル：${title}\nテーマ：${topic}\nこの動画全体の主要なテーマを表す、写真素材の検索語を1つ決めてください。実在の人物・企業・国・地名・建物などの固有名詞があればそれを優先し、無ければ主題を表す具体的な名詞（例：太陽光パネル）にしてください。日本語で10文字程度まで。` }],
+      toolName: 'theme_query',
+      toolDescription: '動画の主要なテーマの画像検索語を返す。',
+      inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+      maxTokens: 200,
+      signal,
+    });
+    const q = String(r?.query || '').trim().slice(0, 30);
+    return q || local();
+  } catch (e: any) {
+    if (e?.code === 'ABORTED') throw e;
+    return local();
+  }
+}
+
 export interface GenerateProgress { step: string; done: number; total: number }
 
 /** 目次→章ごと（最初の1章のあとは3並列）→ショート の順に生成し、プロジェクト一式を返す */

@@ -229,6 +229,8 @@ async function handleDrafts(req, res, pathname, deps) {
             enabled: !!s.images.enabled,
             share: Math.max(0, Math.min(1, Number(s.images.share) || 0)),
             aiShare: Math.max(0, Math.min(1, Number(s.images.aiShare) || 0)),
+            // 背景ありスライドの割合（フリー素材の写真を背景に敷く）
+            ...(s.images.bgShare != null ? { bgShare: Math.max(0, Math.min(1, Number(s.images.bgShare) || 0)) } : {}),
             style: String(s.images.style || '').slice(0, 300),
           } } : {}),
           // 自動で選ぶテーマのジャンル（空＝全ジャンルからシャッフル）

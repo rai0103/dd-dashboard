@@ -26,8 +26,8 @@ import { listBackgrounds, saveBackground, deleteBackground } from "@/lib/videoBa
 import { listAvatars, saveAvatar, deleteAvatar, newAvatar, MAX_CLIPS } from "@/lib/videoAvatarLibrary";
 import { VideoAvatar } from "@/lib/videoAvatarRender";
 import { ExplainerRenderer, RENDER_SIZE, VISUAL_SIZE } from "@/lib/explainer/renderer";
-import { generateProject, generateShort, rewriteScene, rewriteNarration, applyLearnedEdit, updateReadingForEdit, extractReadingFixes, extractImageSearchNames, normalizeKicker, defaultKicker, planSceneImages, matchRequiredImages, CHARS_PER_MIN } from "@/lib/explainer/aiScript";
-import { pickImageScenes, splitFreeAi, canHaveImage, spreadPick } from "@/lib/explainer/autoImages";
+import { generateProject, generateShort, rewriteScene, rewriteNarration, applyLearnedEdit, updateReadingForEdit, extractReadingFixes, extractImageSearchNames, planBackgroundSubjects, themeSearchQuery, normalizeKicker, defaultKicker, planSceneImages, matchRequiredImages, CHARS_PER_MIN } from "@/lib/explainer/aiScript";
+import { pickImageScenes, splitFreeAi, canHaveImage, spreadPick, pickBackgroundScenes, chooseBackgroundSubject } from "@/lib/explainer/autoImages";
 import { AiClientError } from "@/lib/explainer/aiClient";
 import { referenceBlocks, referenceTexts, fetchUrlReference, fileToBase64, newRefId, refLabel, requiredRefNotes, MAX_PDF_BYTES } from "@/lib/explainer/references";
 import { lintScenes, buildDescription, sourcesScene, assembleLong, applyTermReadings, findVerbatimOverlaps, predictTotalSec, suggestRate, COMFORT_RATE, normalizeVisual, minSecFor, sanitizeReading, isKanaReading, carryOverSceneAssets, recoverableBackgrounds } from "@/lib/explainer/scriptModel";
@@ -325,7 +325,9 @@ export default function ExplainerStudio() {
   const [imgAutoEnabled, setImgAutoEnabled] = useState(!!imgAuto0.enabled);
   const [imgShare, setImgShare] = useState(typeof imgAuto0.share === "number" ? imgAuto0.share : 0.4);
   const [imgAiShare, setImgAiShare] = useState(typeof imgAuto0.aiShare === "number" ? imgAuto0.aiShare : 0.3);
-  useEffect(() => { try { localStorage.setItem(IMG_AUTO_KEY, JSON.stringify({ enabled: imgAutoEnabled, share: imgShare, aiShare: imgAiShare })); } catch { /* ignore */ } }, [imgAutoEnabled, imgShare, imgAiShare]);
+  // 背景ありスライドの割合（章の扉・参考資料を除いた全スライドのうち、フリー素材の写真を背景に敷くスライド）。画像＋背景あり＋スライドのみ＝100%
+  const [bgShare, setBgShare] = useState(typeof imgAuto0.bgShare === "number" ? imgAuto0.bgShare : 0.3);
+  useEffect(() => { try { localStorage.setItem(IMG_AUTO_KEY, JSON.stringify({ enabled: imgAutoEnabled, share: imgShare, aiShare: imgAiShare, bgShare })); } catch { /* ignore */ } }, [imgAutoEnabled, imgShare, imgAiShare, bgShare]);
   // 画風・表現の自由記述リクエスト（例：「写真のようなリアルな画像で」）。場面ごとのimagePromptに追記して使う
   const [imageStyleHint, setImageStyleHint] = useState("写真のようなリアルな画像でニュースの途中の映像の画角にしてください。");
   const [reuseImagesEnabled, setReuseImagesEnabled] = useState(true); // 前回の台本で場面に付いていた画像を、作り直し時に再利用する（画像生成の課金を抑える）
@@ -689,26 +691,85 @@ export default function ExplainerStudio() {
     res.scenes = out;
     return res;
   };
+  // [背景の自動挿入] 設定した割合のスライドに、フリー素材の写真を背景として敷く（加工なし）。
+  // 写真を探す語：スライドの文に人物がいれば人物、いなければ地名・建物名・固有名詞からランダムに1つ（無ければ動画全体のテーマ）。
+  const autoFillBackgrounds = async (list, signal, onStep, title) => {
+    const res = { scenes: list, bg: 0, notFound: 0, serverDown: false, themeQuery: "" };
+    const idx = pickBackgroundScenes(list, bgShare);
+    if (!idx.length) return res;
+    onStep?.("背景の写真を探す言葉を整理中…");
+    const text = (sc) => [sc.visual?.heading, sc.caption, sc.narration, ...(sc.visual?.items || []).map((x) => `${x.label || ""} ${x.text || ""}`)].filter(Boolean).join(" ");
+    let subjects = new Map();
+    try { subjects = await planBackgroundSubjects(idx.map((i) => ({ key: String(i), text: text(list[i]) })), signal); } catch (e) { if (e?.code === "ABORTED") throw e; }
+    let theme = "";
+    try { theme = await themeSearchQuery(title || topic, topic, signal); } catch (e) { if (e?.code === "ABORTED") throw e; }
+    res.themeQuery = theme;
+    const out = list.slice();
+    const used = new Set();
+    let done = 0;
+    const one = async (i) => {
+      if (res.serverDown) return;
+      const sc = out[i];
+      const pick = chooseBackgroundSubject(subjects.get(String(i)) || []);
+      const queries = [pick?.query, pick?.name, theme].filter((q, k, a) => q && a.indexOf(q) === k);
+      for (const q of queries) {
+        let items = [];
+        try { items = (await searchFreeImages(q, { max: 12, context: `${topic}／${sc.narration || ""}`.slice(0, 400), signal })).items || []; }
+        catch (e) { if (e?.code === "ABORTED") throw e; if (e?.code === "SERVER_UNREACHABLE" || e?.code === "SERVER_OUTDATED") { res.serverDown = true; return; } continue; }
+        const pool = items.filter((c) => !used.has(c.id));
+        if (!pool.length) continue;
+        let ordered = pool;
+        try {
+          const scores = await rankFreeImages({ narration: sc.narration, subject: pick?.name || q, title: sc.visual?.heading || sc.title, topic }, pool.slice(0, 12), signal);
+          if (scores && scores.size) ordered = pool.slice(0, 12).map((c) => ({ c, s: scores.get(c.id)?.score ?? 0 })).filter((x) => x.s >= 4).sort((a, b) => b.s - a.s).map((x) => x.c);
+        } catch (e) { if (e?.code === "ABORTED") throw e; }
+        for (const c of ordered.slice(0, 3)) {
+          try {
+            const { file, credit } = await fetchFreeImage(c);
+            const im = await saveImage(file, credit.caption, credit);
+            used.add(c.id);
+            out[i] = { ...out[i], bgImageId: im.id, bgFit: undefined };
+            res.bg++;
+            return;
+          } catch (e) { if (e?.code === "ABORTED") throw e; /* 取り込めない画像は次の候補へ */ }
+        }
+      }
+      res.notFound++;
+    };
+    const queue = idx.slice();
+    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
+      while (queue.length) { const i = queue.shift(); await one(i); onStep?.(`スライドの背景を用意中…（${++done}/${idx.length}）`); }
+    }));
+    res.scenes = out;
+    return res;
+  };
   // 今の台本（長尺）に、設定した割合で画像を入れる（台本は作り直さない）
   const handleAutoImagesNow = async () => {
     if (!project || genBusy) return;
     const ac = new AbortController(); abortRef.current = ac;
     setGenBusy(true); setGenError(""); setGenProgress({ step: "スライドの画像を用意中…", done: 0, total: 1 });
     try {
-      const r = await autoFillImages(project.longScenes, ac.signal, (msg) => setGenProgress({ step: msg, done: 0, total: 1 }));
+      const r = imgShare > 0 ? await autoFillImages(project.longScenes, ac.signal, (msg) => setGenProgress({ step: msg, done: 0, total: 1 })) : { scenes: project.longScenes, free: 0, ai: 0, notFound: 0, failed: 0, noKey: false, serverDown: false };
+      const rb = bgShare > 0 && !r.serverDown ? await autoFillBackgrounds(r.scenes, ac.signal, (msg) => setGenProgress({ step: msg, done: 0, total: 1 }), project.videoTitle) : { scenes: r.scenes, bg: 0, notFound: 0, serverDown: false, themeQuery: "" };
       await refreshImages();
-      const byId = new Map(r.scenes.map((x) => [x.id, x]));
+      const byId = new Map(rb.scenes.map((x) => [x.id, x]));
       setProject((p) => ({
         ...p,
+        ...(rb.themeQuery && !p.themeQuery ? { themeQuery: rb.themeQuery } : {}),
         longScenes: p.longScenes.map((sc) => {
           const n = byId.get(sc.id);
-          return n && n.imageId && !sc.imageId ? { ...sc, imageId: n.imageId, visual: { ...sc.visual, kind: "image", emphasis: "", imagePrompt: n.visual.imagePrompt } } : sc;
+          if (!n) return sc;
+          let x = sc;
+          if (n.imageId && !sc.imageId) x = { ...x, imageId: n.imageId, visual: { ...x.visual, kind: "image", emphasis: "", imagePrompt: n.visual.imagePrompt } };
+          if (n.bgImageId && !sc.bgImageId) x = { ...x, bgImageId: n.bgImageId, bgFit: undefined };
+          return x;
         }),
       }));
-      const added = r.free + r.ai;
+      const added = r.free + r.ai + rb.bg;
+      if (rb.serverDown) r.serverDown = true;
       if (r.serverDown) alert("フリー素材を検索できませんでした：ローカルAIサーバー（tts-server）を起動し直してください。");
       else if (!added && !r.failed && !r.notFound) alert("この割合では、すでに画像が足りています（割合を上げると追加されます）。");
-      else alert(`画像を入れました：フリー素材 ${r.free}枚・AI生成 ${r.ai}枚${r.notFound ? `（合う素材が見つからず図解のまま：${r.notFound}場面）` : ""}${r.noKey ? "\nAI生成は、tts-server/.env に GEMINI_API_KEY が無いためできませんでした。" : r.failed ? `\n${r.failed}場面は画像を用意できませんでした。` : ""}`);
+      else alert(`画像を入れました：フリー素材 ${r.free}枚・AI生成 ${r.ai}枚・背景 ${rb.bg}枚${rb.notFound ? `（背景に合う素材が見つからなかった場面：${rb.notFound}）` : ""}${r.notFound ? `（合う素材が見つからず図解のまま：${r.notFound}場面）` : ""}${r.noKey ? "\nAI生成は、tts-server/.env に GEMINI_API_KEY が無いためできませんでした。" : r.failed ? `\n${r.failed}場面は画像を用意できませんでした。` : ""}`);
     } catch (e) { if (e?.code !== "ABORTED") setGenError(errMsg(e)); }
     finally { setGenBusy(false); setGenProgress(null); abortRef.current = null; }
   };
@@ -748,9 +809,18 @@ export default function ExplainerStudio() {
         });
         reusedCount = poolIdx;
       }
-      if (imgAutoEnabled && imgShare > 0) {
-        const r = await autoFillImages(longScenes, ac.signal, (msg) => setGenProgress({ step: msg, done: 1, total: 1 }));
-        longScenes = r.scenes; imgFailed = r.failed; imgNoKey = r.noKey; imgReport = r;
+      let themeQuery = "";
+      if (imgAutoEnabled && (imgShare > 0 || bgShare > 0)) {
+        if (imgShare > 0) {
+          const r = await autoFillImages(longScenes, ac.signal, (msg) => setGenProgress({ step: msg, done: 1, total: 1 }));
+          longScenes = r.scenes; imgFailed = r.failed; imgNoKey = r.noKey; imgReport = r;
+        }
+        // 背景ありスライド（フリー素材の写真を背景に敷く。章の扉・画像の場面には入れない）
+        if (bgShare > 0 && !imgReport?.serverDown) {
+          const rb = await autoFillBackgrounds(longScenes, ac.signal, (msg) => setGenProgress({ step: msg, done: 1, total: 1 }), p.videoTitle);
+          longScenes = rb.scenes; themeQuery = rb.themeQuery;
+          if (rb.serverDown) imgReport = { ...(imgReport || {}), serverDown: true };
+        }
         await refreshImages(); // 保存した画像をプレビュー/書き出し側の一覧に反映する（手動の「画像を追加」と同じ扱いにする）
       } else if (reusedCount > 0 || requiredPlaced > 0) {
         await refreshImages(); // 新規生成が無くても、再利用した画像をプレビュー側の一覧に反映する
@@ -785,7 +855,7 @@ export default function ExplainerStudio() {
         toApply.forEach(({ i }, k) => { if (results[k]) longScenes[i] = { ...longScenes[i], narration: results[k].narration, reading: results[k].reading, readingStale: false }; });
       }
       // ラベル（kicker）は、動画の種類と内容からAIが候補（話題を解説・速報解説・用語を解説 等）を選ぶ。生成後も自由に書き換えられる
-      p = { ...p, longScenes, shortScenes: S.scenes, kicker: normalizeKicker(mode, p.kicker) };
+      p = { ...p, longScenes, shortScenes: S.scenes, kicker: normalizeKicker(mode, p.kicker), ...(themeQuery ? { themeQuery } : {}) };
       setProject(p); setFormat("long"); setInputOpen(false); setSeekPos(0);
       // 手動で作った動画のテーマも記録する（夜間の自動生成で同じ話題を選ばないように。自動ドラフトの実行中は、そちらで記録する）
       if ((mode === "news" || mode === "keyword") && new URLSearchParams(window.location.search).get("autodraft") !== "1") {
@@ -1170,10 +1240,12 @@ export default function ExplainerStudio() {
   const [freeTerms, setFreeTerms] = useState([]);
   const [freeError, setFreeError] = useState("");
   const [freePickId, setFreePickId] = useState(null);
-  const freeDefaultQuery = (sc) => (sc.visual?.heading || sc.caption || topic || "").replace(/[「」『』【】]/g, " ").trim().slice(0, 40);
+  // フリー素材の検索語：2回目以降は前回の検索語、最初は動画全体の主要なテーマの固有名詞（無ければ場面の見出し）
+  const freeDefaultQuery = (sc) => (project?.lastFreeQuery || project?.themeQuery || (sc.visual?.heading || sc.caption || topic || "").replace(/[「」『』【】]/g, " ").trim().slice(0, 40));
   const runFreeSearch = async (sc, q) => {
     const kw = (q ?? freeQuery).trim();
     if (!kw) return;
+    setProject((p) => (p && p.lastFreeQuery !== kw ? { ...p, lastFreeQuery: kw } : p)); // 次に開いたときは、この語で検索する
     setFreeBusy(true); setFreeError(""); setFreeResults([]); setFreeTerms([]);
     try {
       const r = await searchFreeImages(kw, { context: `${topic}／${sc.narration || ""}`.slice(0, 400) });
@@ -1185,10 +1257,19 @@ export default function ExplainerStudio() {
       setFreeBusy(false);
     }
   };
-  const openFreeSearch = (sc) => {
+  const openFreeSearch = async (sc) => {
     if (freeOpenId === sc.id) { setFreeOpenId(null); return; }
-    const q = freeDefaultQuery(sc);
-    setFreeOpenId(sc.id); setFreeQuery(q); setFreeResults([]); setFreeTerms([]); setFreeError(""); setRightsPendingId(null); setWebOpenId(null);
+    setFreeOpenId(sc.id); setFreeResults([]); setFreeTerms([]); setFreeError(""); setRightsPendingId(null); setWebOpenId(null);
+    let q = project?.lastFreeQuery || project?.themeQuery || "";
+    if (!q && project) {
+      // まだテーマの検索語が無い（以前に作った台本など）：動画のタイトル・テーマから決めて、台本に覚えておく
+      setFreeQuery(""); setFreeBusy(true);
+      try { q = await themeSearchQuery(project.videoTitle || topic, project.topic || topic); } catch (e) { q = ""; }
+      setFreeBusy(false);
+      if (q) setProject((p) => (p ? { ...p, themeQuery: q } : p));
+    }
+    if (!q) q = freeDefaultQuery(sc);
+    setFreeQuery(q);
     if (q) runFreeSearch(sc, q);
   };
   const pickFreeImage = async (sc, c) => {
@@ -2077,7 +2158,7 @@ export default function ExplainerStudio() {
   // 予約テーマ（なければ前日の話題のニュース）で、リサーチ→台本→画像まで作り、drafts/pending に保存する。
   // 動画の書き出し・アップロードはしない（画像の確認から先は、ユーザーが普段の画面で行う）。
   const latestRef = useRef({});
-  latestRef.current = { handleGenerate, runResearch, project, refs, genProgress, imgAutoEnabled, imgShare, imgAiShare };
+  latestRef.current = { handleGenerate, runResearch, project, refs, genProgress, imgAutoEnabled, imgShare, imgAiShare, bgShare };
   useEffect(() => {
     const qs = new URLSearchParams(window.location.search);
     if (qs.get("autodraft") !== "1") return;
@@ -2119,9 +2200,10 @@ export default function ExplainerStudio() {
         if (sch.minutes) setTargetMinutes(Math.min(8, Math.max(3, sch.minutes)));
         // 画像の自動挿入：予約に保存した設定を使う（無ければ、取り込んだ設定の控えのまま）。使った設定はログに残す
         const im = sch.images;
-        if (im) { setImgAutoEnabled(!!im.enabled); setImgShare(Number(im.share) || 0); setImgAiShare(Number(im.aiShare) || 0); if (typeof im.style === "string") setImageStyleHint(im.style); }
+        if (im) { setImgAutoEnabled(!!im.enabled); setImgShare(Number(im.share) || 0); setImgAiShare(Number(im.aiShare) || 0); if (typeof im.bgShare === "number") setBgShare(im.bgShare); if (typeof im.style === "string") setImageStyleHint(im.style); }
         { const L = latestRef.current; const en = im ? !!im.enabled : L.imgAutoEnabled, sh = im ? Number(im.share) || 0 : L.imgShare, ai = im ? Number(im.aiShare) || 0 : L.imgAiShare;
-          status.step = `画像の自動挿入：${en && sh > 0 ? `オン（スライドの${Math.round(sh * 100)}%・AI生成${Math.round(ai * 100)}%）` : "オフ"}${im ? "" : "（設定の控えから）"}`; status.stepAt = Date.now(); await saveDraftStatus(status).catch(() => {}); await sleep(600); }
+          const bgs = im && typeof im.bgShare === "number" ? im.bgShare : L.bgShare;
+          status.step = `画像の自動挿入：${en && (sh > 0 || bgs > 0) ? `オン（画像${Math.round(sh * 100)}%・うちAI生成${Math.round(ai * 100)}%・背景あり${Math.round(bgs * 100)}%）` : "オフ"}${im ? "" : "（設定の控えから）"}`; status.stepAt = Date.now(); await saveDraftStatus(status).catch(() => {}); await sleep(600); }
         const doneThemes = new Set(status.results.map((r) => r.theme));
         const want = urgentOnly ? 10 : Math.max(0, sch.count - status.results.length);
         // 自動で選んだ話題は「今」の話題として作る（過去の同じ時期の出来事を新しいニュースのように扱わない）
@@ -2337,7 +2419,7 @@ export default function ExplainerStudio() {
             </label>
           </div>
         </header>
-        <DraftPanel C={C} disabled={genBusy || isExporting} minutes={targetMinutes} onOpen={openDraft} hasProject={!!project} onSaveProfile={saveProfileForDrafts} onBackup={() => backupProject(project, { theme: topic, mode })} imageSettings={{ enabled: imgAutoEnabled, share: imgShare, aiShare: imgAiShare, style: imageStyleHint }} />
+        <DraftPanel C={C} disabled={genBusy || isExporting} minutes={targetMinutes} onOpen={openDraft} hasProject={!!project} onSaveProfile={saveProfileForDrafts} onBackup={() => backupProject(project, { theme: topic, mode })} imageSettings={{ enabled: imgAutoEnabled, share: imgShare, aiShare: imgAiShare, bgShare, style: imageStyleHint }} />
 
         {/* ---------- 入力 ---------- */}
         <div className="rounded-lg p-3" style={{ background: C.panel, border: `1px solid ${C.border}` }}>
@@ -2478,16 +2560,25 @@ export default function ExplainerStudio() {
                     スライドに画像を自動で入れる（図解のテンプレを減らす）
                   </label>
                   {project && (
-                    <button onClick={handleAutoImagesNow} disabled={genBusy || imgShare <= 0} title="今の台本（長尺）の、画像が付いていない場面に、下の割合で画像を入れます" className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={{ ...btn(), opacity: genBusy || imgShare <= 0 ? 0.5 : 1 }}><ImageIcon size={11} /> 今の台本に画像を入れる</button>
+                    <button onClick={handleAutoImagesNow} disabled={genBusy || (imgShare <= 0 && bgShare <= 0)} title="今の台本（長尺）の、画像・背景が付いていない場面に、下の割合で画像・背景を入れます" className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={{ ...btn(), opacity: genBusy || (imgShare <= 0 && bgShare <= 0) ? 0.5 : 1 }}><ImageIcon size={11} /> 今の台本に画像を入れる</button>
                   )}
                 </div>
                 {(imgAutoEnabled || project) && (
                   <>
                     <label className="flex items-center gap-2 text-[11px] flex-wrap" style={{ color: C.textMuted }}>
-                      <span className="w-40 shrink-0">画像を入れるスライドの割合</span>
-                      <input type="range" min={0} max={1} step={0.1} value={imgShare} onChange={(e) => setImgShare(Number(e.target.value))} className="flex-1 min-w-[140px]" />
+                      <span className="w-40 shrink-0">画像に差し替えるスライド</span>
+                      <input type="range" min={0} max={1} step={0.1} value={imgShare} onChange={(e) => { const v = Number(e.target.value); setImgShare(v); if (v + bgShare > 1) setBgShare(Math.max(0, Math.round((1 - v) * 10) / 10)); }} className="flex-1 min-w-[140px]" />
                       <b className="w-24 text-right" style={{ color: C.text }}>{Math.round(imgShare * 100)}%</b>
                     </label>
+                    <label className="flex items-center gap-2 text-[11px] flex-wrap" style={{ color: C.textMuted }}>
+                      <span className="w-40 shrink-0">背景ありスライド</span>
+                      <input type="range" min={0} max={1} step={0.1} value={bgShare} onChange={(e) => { const v = Number(e.target.value); setBgShare(v); if (v + imgShare > 1) setImgShare(Math.max(0, Math.round((1 - v) * 10) / 10)); }} className="flex-1 min-w-[140px]" />
+                      <b className="w-24 text-right" style={{ color: C.text }}>{Math.round(bgShare * 100)}%</b>
+                    </label>
+                    <div className="text-[10px]" style={{ color: C.textDim }}>
+                      配分：画像 {Math.round(imgShare * 100)}% ／ 背景あり {Math.round(bgShare * 100)}% ／ スライドのみ {Math.max(0, 100 - Math.round(imgShare * 100) - Math.round(bgShare * 100))}%
+                      （背景はフリー素材の写真を加工せずに敷きます。スライドの文に人物がいれば人物、いなければ地名・建物名・固有名詞から選んで検索。章の扉（段落）・参考資料のスライドには入れません）
+                    </div>
                     <label className="flex items-center gap-2 text-[11px] flex-wrap" style={{ color: C.textMuted }}>
                       <span className="w-40 shrink-0">AI生成 ／ フリー素材の割合</span>
                       <input type="range" min={0} max={1} step={0.1} value={imgAiShare} onChange={(e) => setImgAiShare(Number(e.target.value))} className="flex-1 min-w-[140px]" />

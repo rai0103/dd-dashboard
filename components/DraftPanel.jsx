@@ -206,8 +206,8 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
               <div className="flex items-center gap-2">
                 <button onClick={save} disabled={busy} className="text-[11px] px-3 py-1 rounded" style={btn}>予約を保存</button>
                 <span className="text-[10px]" style={{ color: C.textMuted }}>
-                  夜間の画像：{sch.images ? (sch.images.enabled ? `オン（スライドの${Math.round(sch.images.share * 100)}%・AI生成${Math.round(sch.images.aiShare * 100)}%）` : "オフ") : "未保存"}
-                  {imageSettings && (!sch.images || sch.images.enabled !== imageSettings.enabled || sch.images.share !== imageSettings.share || sch.images.aiShare !== imageSettings.aiShare || (sch.images.style || "") !== (imageSettings.style || "")) ? "（今の画面の設定と違います。「予約を保存」で反映）" : ""}
+                  夜間の画像：{sch.images ? (sch.images.enabled ? `オン（画像${Math.round(sch.images.share * 100)}%・うちAI生成${Math.round(sch.images.aiShare * 100)}%${sch.images.bgShare != null ? `・背景あり${Math.round(sch.images.bgShare * 100)}%` : ""}）` : "オフ") : "未保存"}
+                  {imageSettings && (!sch.images || sch.images.enabled !== imageSettings.enabled || sch.images.share !== imageSettings.share || sch.images.aiShare !== imageSettings.aiShare || (sch.images.bgShare ?? null) !== (imageSettings.bgShare ?? null) || (sch.images.style || "") !== (imageSettings.style || "")) ? "（今の画面の設定と違います。「予約を保存」で反映）" : ""}
                 </span>
                 {msg && <span className="text-[11px]" style={{ color: C.textMuted }}>{msg}</span>}
               </div>
