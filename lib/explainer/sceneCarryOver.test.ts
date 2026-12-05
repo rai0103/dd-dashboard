@@ -27,3 +27,8 @@ test('背景の復元：加工した背景のファイル名から場面に戻�
   ];
   assert.deepEqual(recoverableBackgrounds(scenes, images), [{ sceneId: 'sc-a1', imageId: 'i2' }, { sceneId: 'sc-b2', imageId: 'i3' }]);
 });
+
+test('背景の復元：AI生成の画像を加工した背景（ai-poly-bg-／ai-blur-bg-）も戻す', () => {
+  const images = [{ id: 'j1', name: 'ai-blur-bg-sc-e5-1796000000000.png' }, { id: 'j2', name: 'ai-ref-sc-e5-1796000000001.png' }];
+  assert.deepEqual(recoverableBackgrounds([{ id: 'sc-e5' }], images), [{ sceneId: 'sc-e5', imageId: 'j1' }]);
+});

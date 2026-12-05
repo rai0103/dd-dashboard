@@ -1393,7 +1393,8 @@ export default function ExplainerStudio() {
   const applyPolygon = async (sc, blob, mode) => {
     const old = images.find((im) => im.id === sc.imageId);
     const credit = old?.credit ? { ...old.credit, modified: modifiedLabel(mode) } : undefined;
-    const file = new File([blob], `${mode === "blur" ? "blur" : "poly"}-${sc.id}-${Date.now()}.png`, { type: blob.type || "image/png" });
+    // AIで生成した画像を加工したときは、名前の先頭に ai- を残す（スライドの「※AI生成のイメージ」の表記を消さないため）
+    const file = new File([blob], `${/^ai-/i.test(old?.name || "") ? "ai-" : ""}${mode === "blur" ? "blur" : "poly"}-${sc.id}-${Date.now()}.png`, { type: blob.type || "image/png" });
     const im = await saveImage(file, old?.caption, credit);
     await refreshImages();
     setScenes((list) => list.map((s) => (s.id === sc.id ? { ...s, imageId: im.id } : s)));
@@ -1408,7 +1409,7 @@ export default function ExplainerStudio() {
   const applyBgPolygon = async (sc, blob, mode) => {
     const old = images.find((im) => im.id === sc.bgImageId);
     const credit = old?.credit ? { ...old.credit, modified: modifiedLabel(mode) } : undefined;
-    const file = new File([blob], `${mode === "blur" ? "blur" : "poly"}-bg-${sc.id}-${Date.now()}.png`, { type: blob.type || "image/png" });
+    const file = new File([blob], `${/^ai-/i.test(old?.name || "") ? "ai-" : ""}${mode === "blur" ? "blur" : "poly"}-bg-${sc.id}-${Date.now()}.png`, { type: blob.type || "image/png" });
     const im = await saveImage(file, old?.caption, credit);
     await refreshImages();
     setScenes((list) => list.map((s) => (s.id === sc.id ? { ...s, bgImageId: im.id } : s)));
@@ -1467,7 +1468,12 @@ export default function ExplainerStudio() {
       ].join(" ");
       const blob = await generateImage(withStyleHint(prompt, imageStyleHint), aspect, undefined, ref);
       const out = new File([blob], `ai-ref-${sc.id}-${Date.now()}.png`, { type: blob.type || "image/png" });
-      await attachImage(sc.id, out, undefined, { adjust: slot === "bg", slot });
+      await attachImage(sc.id, out, undefined, { adjust: false, slot });
+      // できた画像は、そのままポリゴン風・ボカシの加工画面へ進む（加工しない場合は閉じる）。そのあとサイズ・位置（背景は濃さも）の調整へ進む
+      setFreeOpenId(null); setWebOpenId(null); setRightsPendingId(null);
+      setPolyTool("poly");
+      if (slot === "bg") { bgPolyThenFitRef.current = sc.id; setBgPolyOpenId(sc.id); }
+      else { polyThenFitRef.current = sc.id; setPolyOpenId(sc.id); }
     } catch (e) { setImgGenError(errMsg(e)); }
     finally { setImgGenBusyId(null); }
   };
@@ -3046,7 +3052,7 @@ export default function ExplainerStudio() {
                                     <button onClick={() => { setPickSlot("image"); setWebOpenId(null); setRightsPendingId(null); if (!(freeOpenId === sc.id && pickSlot !== "image")) openFreeSearch(sc); }} title="著作権フリー（パブリックドメイン・CC0・CCライセンス・無料素材）の画像を検索して添付" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), color: freeOpenId === sc.id && pickSlot === "image" ? C.teal : C.textMuted }}><Search size={10} />フリー素材</button>
                                     <button onClick={() => openWebSearch(sc, "image")} title="通常の画像検索（Google・Bing。著作権フリーに限らない）を開き、画面の撮影・貼り付けで取り込んで、ポリゴン風・ボカシに加工します" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), color: webOpenId === sc.id && pickSlot === "image" ? C.teal : hasNames(sc) ? C.amber : C.textMuted, borderColor: hasNames(sc) ? `${C.amber}88` : undefined }}><Globe size={10} />{hasNames(sc) ? "画像検索（人物・建物・地名）" : "画像検索"}</button>
                                     <button onClick={() => genSceneImage(sc, "image")} disabled={imgGenBusyId === sc.id} title={sc.visual.imagePrompt ? "①台本の生成時にAIが用意した画像の説明（プロンプト）で、画像を生成します（1回ごとに課金）" : "①スライドの見出しから画像を生成します（1回ごとに課金）"} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), opacity: imgGenBusyId === sc.id ? 0.5 : 1 }}><Sparkles size={10} />{imgGenBusyId === sc.id ? "生成中…" : "AI生成（プロンプト）"}</button>
-                                    <label title="②参考にする画像を選ぶと、人物・建物・しぐさ・姿勢は似せたまま、構図・配置を組み替えたオリジナルの画像をAIが生成します（参考画像そのものは使いません。1回ごとに課金）" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), cursor: imgGenBusyId === sc.id ? "default" : "pointer", opacity: imgGenBusyId === sc.id ? 0.5 : 1 }}><Sparkles size={10} />AI生成（参考画像）
+                                    <label title="②参考にする画像を選ぶと、人物・建物・しぐさ・姿勢は似せたまま、構図・配置を組み替えたオリジナルの画像をAIが生成し、続けてポリゴン風・ボカシに加工できます（参考画像そのものは使いません。1回ごとに課金）" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), cursor: imgGenBusyId === sc.id ? "default" : "pointer", opacity: imgGenBusyId === sc.id ? 0.5 : 1 }}><Sparkles size={10} />AI生成（参考画像）
                                       <input type="file" accept="image/*" disabled={imgGenBusyId === sc.id} style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) genSceneImageFromRef(sc, "image", f); }} />
                                     </label>
                                   </div>
@@ -3073,7 +3079,7 @@ export default function ExplainerStudio() {
                                     <button onClick={() => { setPickSlot("bg"); setWebOpenId(null); setRightsPendingId(null); if (!(freeOpenId === sc.id && pickSlot !== "bg")) openFreeSearch(sc); }} title="著作権フリー（パブリックドメイン・CC0・CCライセンス・無料素材）の画像を検索して添付" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), color: freeOpenId === sc.id && pickSlot === "bg" ? C.teal : C.textMuted }}><Search size={10} />フリー素材</button>
                                     <button onClick={() => openWebSearch(sc, "bg")} title="通常の画像検索（Google・Bing。著作権フリーに限らない）を開き、画面の撮影・貼り付けで取り込んで、ポリゴン風・ボカシに加工します" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), color: webOpenId === sc.id && pickSlot === "bg" ? C.teal : hasNames(sc) ? C.amber : C.textMuted, borderColor: hasNames(sc) ? `${C.amber}88` : undefined }}><Globe size={10} />{hasNames(sc) ? "画像検索（人物・建物・地名）" : "画像検索"}</button>
                                     <button onClick={() => genSceneImage(sc, "bg")} disabled={imgGenBusyId === sc.id} title={sc.visual.imagePrompt ? "①台本の生成時にAIが用意した画像の説明（プロンプト）で、画像を生成します（1回ごとに課金）" : "①スライドの見出しから画像を生成します（1回ごとに課金）"} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), opacity: imgGenBusyId === sc.id ? 0.5 : 1 }}><Sparkles size={10} />{imgGenBusyId === sc.id ? "生成中…" : "AI生成（プロンプト）"}</button>
-                                    <label title="②参考にする画像を選ぶと、人物・建物・しぐさ・姿勢は似せたまま、構図・配置を組み替えたオリジナルの画像をAIが生成します（参考画像そのものは使いません。1回ごとに課金）" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), cursor: imgGenBusyId === sc.id ? "default" : "pointer", opacity: imgGenBusyId === sc.id ? 0.5 : 1 }}><Sparkles size={10} />AI生成（参考画像）
+                                    <label title="②参考にする画像を選ぶと、人物・建物・しぐさ・姿勢は似せたまま、構図・配置を組み替えたオリジナルの画像をAIが生成し、続けてポリゴン風・ボカシに加工できます（参考画像そのものは使いません。1回ごとに課金）" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), cursor: imgGenBusyId === sc.id ? "default" : "pointer", opacity: imgGenBusyId === sc.id ? 0.5 : 1 }}><Sparkles size={10} />AI生成（参考画像）
                                       <input type="file" accept="image/*" disabled={imgGenBusyId === sc.id} style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) genSceneImageFromRef(sc, "bg", f); }} />
                                     </label>
                                   </div>

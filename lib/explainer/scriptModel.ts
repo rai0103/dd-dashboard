@@ -490,13 +490,13 @@ export function carryOverSceneAssets(current: ExplainerScene, next: ExplainerSce
 }
 
 /**
- * 背景の復元：画像ライブラリに残っている「加工した背景」（ファイル名が poly-bg-<場面id>-<時刻> / blur-bg-<場面id>-<時刻>）を、
+ * 背景の復元：画像ライブラリに残っている「加工した背景」（ファイル名が poly-bg-<場面id>-<時刻> / blur-bg-<場面id>-<時刻>。AI生成の画像を加工したものは先頭に ai-）を、
  * 背景が外れている同じidの場面に戻す組み合わせを返す（同じ場面に複数あれば一番新しいもの）。
  */
 export function recoverableBackgrounds(scenes: Pick<ExplainerScene, 'id' | 'bgImageId'>[], images: { id: string; name?: string; createdAt?: number }[]): { sceneId: string; imageId: string }[] {
   const latest = new Map<string, { id: string; t: number }>();
   for (const im of images) {
-    const m = /^(?:poly|blur)-bg-(.+)-(\d{10,})\.[a-z]+$/i.exec(im.name || '');
+    const m = /^(?:ai-)?(?:poly|blur)-bg-(.+)-(\d{10,})\.[a-z]+$/i.exec(im.name || ''); // ai-＝AIで生成した画像を加工したもの
     if (!m) continue;
     const t = Number(m[2]) || im.createdAt || 0;
     const prev = latest.get(m[1]);
