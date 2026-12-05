@@ -95,6 +95,8 @@ const sliderInitValue = (key, fallback) => { const l = loadSliderLocks(); return
 // 漢字の読みの最後の「は」をカタカナにしてから渡す（lib/explainer/kanaFix.ts。画面の読み上げ文は変えない）
 // 読み方辞書（lib/explainer/readingDict.ts）：読み上げ文の間違った読みを直し、ナレーションをそのまま読む場合は語を読みに置き換える
 // 用語の読みの統一（DD→どろーだうん 等）のあとに、もう一度読み方辞書を当てる（制作者が直した読みを、統一の置き換えで上書きしないため）
+/** ナレーション音声を同時に作る場面の数（AivisSpeech・Windowsの音声合成とも、3つ程度までは並べたほうが速い） */
+const NARR_CONCURRENCY = 3;
 const ttsText = (sc) => (sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(sc.reading, sc.narration), sc.narration)), sc.narration));
 // テキスト欄の高さを中身に合わせる（スクロールバーを出さずに全文を表示する）
 const fitTextarea = (el) => { if (!el) return; el.style.height = "auto"; el.style.height = `${el.scrollHeight + 2}px`; };
@@ -860,6 +862,10 @@ export default function ExplainerStudio() {
       const L = await paraphraseScenes(p.longScenes, inp, p.videoTitle, "long", ac.signal, (k, n) => setGenProgress({ step: `参考資料と同じ言い回しを言い換え中…（長尺 ${k}/${n}）`, done: 1, total: 1 }));
       const S = await paraphraseScenes(p.shortScenes, inp, p.videoTitle, "short", ac.signal, (k, n) => setGenProgress({ step: `参考資料と同じ言い回しを言い換え中…（ショート ${k}/${n}）`, done: 1, total: 1 }));
       let longScenes = L.scenes;
+      // ナレーション音声は、文章が決まったらすぐ作り始める（画像・背景の用意と同時に進め、プレビュー再生の待ち時間を無くす）。
+      // 夜間の自動ドラフトでは作らない（音声はドラフトに残らないため）
+      const withNarration = new URLSearchParams(window.location.search).get("autodraft") !== "1";
+      const narrJob = withNarration ? synthNarrations(longScenes).catch(() => null) : null;
       let imgFailed = 0, imgNoKey = false, reusedCount = 0, imgReport = null, requiredPlaced = 0;
       // 「必ず使用」の参考画像を、先にスライドへ入れる（自動の画像は残りの場面に入る）
       if (refs.some((r) => r.kind === "image" && r.required)) {
@@ -924,9 +930,18 @@ export default function ExplainerStudio() {
         }));
         toApply.forEach(({ i }, k) => { if (results[k]) longScenes[i] = { ...longScenes[i], narration: results[k].narration, reading: results[k].reading, readingStale: false }; });
       }
+      // ナレーション音声の仕上げ（画像の用意のあいだに作り終えていない分と、直しを反映して文章が変わった場面を作る）
+      if (withNarration) {
+        setGenProgress({ step: "ナレーション音声を作成中…", done: 0, total: 1 });
+        await narrJob;
+        if (ac.signal.aborted) throw Object.assign(new Error("中止しました"), { code: "ABORTED" });
+        await synthNarrations(longScenes, { isStale: () => ac.signal.aborted, onStep: (k, n) => setGenProgress({ step: `ナレーション音声を作成中…（${k}/${n}）`, done: k, total: n }) }).catch(() => null);
+      }
       // ラベル（kicker）は、動画の種類と内容からAIが候補（話題を解説・速報解説・用語を解説 等）を選ぶ。生成後も自由に書き換えられる
       p = { ...p, longScenes, shortScenes: S.scenes, kicker: normalizeKicker(mode, p.kicker), ...(themeQuery ? { themeQuery } : {}) };
       setProject(p); setFormat("long"); setInputOpen(false); setSeekPos(0);
+      // 宣伝用ショートの音声も、裏で作っておく（書き出し・ショートのプレビューを速くする）
+      if (withNarration) synthNarrations(S.scenes, { concurrency: 2 }).catch(() => {});
       // 手動で作った動画のテーマも記録する（夜間の自動生成で同じ話題を選ばないように。自動ドラフトの実行中は、そちらで記録する）
       if ((mode === "news" || mode === "keyword") && new URLSearchParams(window.location.search).get("autodraft") !== "1") {
         addDraftHistory([{ theme: topic.trim(), title: p.videoTitle || "", createdAt: Date.now(), mode, part: 1, source: "manual" }]).catch(() => {});
@@ -1773,24 +1788,37 @@ export default function ExplainerStudio() {
   // ショートを書き出すとき等）は、画面の実測値（長さ表示・読み上げ位置）を上書きしない
   // onStep(k, n)：k場面目の音声ができたら呼ぶ（書き出し画面の進み具合の表示用）。
   // timeoutSec：1場面の音声が、この秒数を過ぎてもできなければ止めてエラーにする（書き出しで止まったままにならないように）
+  // ナレーション音声を、同時に NARR_CONCURRENCY 場面ずつ作る（1場面ずつより速い。結果は場面の順番どおり）。
+  // 同じ条件の音声は AudioMixer が覚えているので、作り済みの場面はすぐ返る（直した場面だけ作り直す）。
+  // isStale()：true を返したら残りを作らずに打ち切る（台本が変わったときの先読み用）
+  const synthNarrations = async (list, { onStep, timeoutSec, concurrency = NARR_CONCURRENCY, isStale } = {}) => {
+    const fb = nonAivisVoiceChoices[0] ?? "";
+    let voice = voiceIndex;
+    const bufs = new Array(list.length).fill(null);
+    let failed = false, fatal = null, next = 0, done = 0;
+    const worker = async () => {
+      while (next < list.length && !fatal) {
+        if (isStale?.()) return;
+        const i = next++;
+        try {
+          const job = mixer().fetchNarrationBufferSmart(ttsText(list[i]), rate, voice, pitch, fb);
+          const { buffer, usedFallback } = timeoutSec
+            ? await Promise.race([job, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(`場面${i + 1}のナレーション音声が${timeoutSec}秒たってもできません。AivisSpeech（使っている場合）と、dd-dashboard serverの画面にエラーが出ていないか確認してください。`), { code: "TTS_TIMEOUT" })), timeoutSec * 1000))])
+            : await job;
+          bufs[i] = buffer;
+          if (usedFallback && voice !== fb) { voice = fb; setVoiceIndex(fb); setVoiceNote("AivisSpeechに接続できなかったため、既存の声に切り替えました。"); }
+        } catch (e) { if (e?.code === "TTS_TIMEOUT") { fatal = e; return; } console.error("TTS error:", e); failed = true; }
+        done++; onStep?.(done, list.length);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, list.length) }, worker));
+    if (fatal) throw fatal;
+    return { bufs, failed, stale: done < list.length };
+  };
   const prepareAudio = async (list = scenes, { onStep, timeoutSec } = {}) => {
     const own = list === scenes;
     if (own) setTtsError(false);
-    let failed = false;
-    const bufs = [];
-    const fb = nonAivisVoiceChoices[0] ?? "";
-    let voice = voiceIndex;
-    for (let i = 0; i < list.length; i++) {
-      try {
-        const job = mixer().fetchNarrationBufferSmart(ttsText(list[i]), rate, voice, pitch, fb);
-        const { buffer, usedFallback } = timeoutSec
-          ? await Promise.race([job, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(`場面${i + 1}のナレーション音声が${timeoutSec}秒たってもできません。AivisSpeech（使っている場合）と、dd-dashboard serverの画面にエラーが出ていないか確認してください。`), { code: "TTS_TIMEOUT" })), timeoutSec * 1000))])
-          : await job;
-        bufs.push(buffer);
-        onStep?.(i + 1, list.length);
-        if (usedFallback && voice !== fb) { voice = fb; setVoiceIndex(fb); setVoiceNote("AivisSpeechに接続できなかったため、既存の声に切り替えました。"); }
-      } catch (e) { if (e?.code === "TTS_TIMEOUT") throw e; console.error("TTS error:", e); failed = true; bufs.push(null); onStep?.(i + 1, list.length); }
-    }
+    const { bufs, failed } = await synthNarrations(list, { onStep, timeoutSec });
     const durs = list.map((s, i) => Math.max(s.minSec || 3, bufs[i] ? 0.3 + bufs[i].duration + 0.8 : 0));
     const starts = []; durs.reduce((acc, d) => { starts.push(acc); return acc + d; }, 0);
     const total = durs.reduce((a, b) => a + b, 0);
@@ -1802,6 +1830,36 @@ export default function ExplainerStudio() {
     if (failed) setTtsError(true);
     return { bufs, durs, starts, total, failed };
   };
+  // [ナレーション音声の先読み] 台本ができた・直したら、プレビュー再生を押す前に、裏でナレーション音声を作っておく
+  // （直した場面だけ作り直す）。全部できたら実際の長さも表示する。プレビュー再生の準備は、作り済みの音声を使うのですぐ終わる。
+  const warmTokenRef = useRef(0);
+  const [narrWarm, setNarrWarm] = useState(null); // { done, total }＝作成中／null
+  useEffect(() => {
+    if (!project || !scenes.length) return;
+    if (new URLSearchParams(window.location.search).get("autodraft") === "1") return; // 夜間の自動ドラフトでは作らない（音声はドラフトに残らないため）
+    const token = ++warmTokenRef.current;
+    const list = scenes;
+    const missing = list.filter((sc) => !mixer().hasNarration(ttsText(sc), rate, voiceIndex, pitch)).length;
+    const t = setTimeout(async () => {
+      if (warmTokenRef.current !== token) return;
+      if (missing) setNarrWarm({ done: list.length - missing, total: list.length });
+      let r;
+      try {
+        r = await synthNarrations(list, { isStale: () => warmTokenRef.current !== token, onStep: () => { if (warmTokenRef.current === token) setNarrWarm({ done: list.filter((sc) => mixer().hasNarration(ttsText(sc), rate, voiceIndex, pitch)).length, total: list.length }); } });
+      } catch (e) { r = null; }
+      if (warmTokenRef.current !== token) return;
+      setNarrWarm(null);
+      // 全場面の音声ができたら、実際の長さを表示する（プレビュー再生の準備と同じ計算）
+      if (r && !r.failed && !r.stale && !isPlayingRef.current) {
+        const durs = list.map((sc, i) => Math.max(sc.minSec || 3, r.bufs[i] ? 0.3 + r.bufs[i].duration + 0.8 : 0));
+        setTotalSec(durs.reduce((a, b) => a + b, 0)); setSceneDurs(durs);
+        narrDursRef.current = r.bufs.map((b) => (b ? b.duration : 0));
+        setNarrMeasure({ rate, secs: r.bufs.map((b) => (b ? b.duration : 0)) });
+      }
+    }, missing ? 1200 : 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scenes, rate, voiceIndex, pitch]);
   const exportingRef = useRef(false); // 書き出し中はプレビュー再生をしない（BGM・音声の制御が重なるため）
   // [プレビュー再生の準備] 再生ボタンを押したら、まず全場面のナレーション音声・アバターの動画を用意する（その間はプレビューに進み具合を表示）。
   // 準備ができてもすぐには再生せず、「プレビュー再生の準備ができました」を出し、画面をクリックしたら再生する（いきなり始まらないように）。
@@ -2796,6 +2854,7 @@ export default function ExplainerStudio() {
                 <input type="range" min={0} max={1} step={0.001} value={seekPos} onChange={(e) => handleSeek(Number(e.target.value))} className="w-full" />
                 <div className="text-[11px] mono -mt-1" style={{ color: C.textDim }}>
                   {fmtTime(seekPos * displayTotal)} / {fmtTime(displayTotal)}{totalSec ? "" : "（見込み）"}
+                  {narrWarm && <span style={{ color: C.teal }}>　ナレーション音声を作成中 {narrWarm.done}/{narrWarm.total}（プレビュー再生の前に、裏で作っています）</span>}
                 </div>
                 {SpeedGuide()}
                 <div className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textDim }}>

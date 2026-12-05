@@ -88,11 +88,24 @@ export class AudioMixer {
 
   /** 声（ローカルTTSサーバー、またはAivisSpeech）でナレーションのWAVを取得（同じ条件はキャッシュ） */
   async fetchNarrationBuffer(text: string, rate: number, voice: string, pitch = 1): Promise<AudioBuffer> {
-    const ctx = this.getContext();
-    if (!ctx) throw new Error('音声を初期化できません');
     const key = `${voice}|${rate}|${pitch}|${text}`;
     const cached = this.narrationCache.get(key);
     if (cached) return cached;
+    // 同じ条件の合成が進行中なら、それを待つ（台本作成と同時の先読みと、プレビュー再生の準備が重なっても二重に作らない）
+    const pending = this.narrationPending.get(key);
+    if (pending) return pending;
+    const job = this.synthNarration(key, text, rate, voice, pitch);
+    this.narrationPending.set(key, job);
+    try { return await job; } finally { this.narrationPending.delete(key); }
+  }
+  /** この条件のナレーションが用意済みか（合成し直さずに使えるか） */
+  hasNarration(text: string, rate: number, voice: string, pitch = 1): boolean {
+    return this.narrationCache.has(`${voice}|${rate}|${pitch}|${text}`);
+  }
+  private narrationPending = new Map<string, Promise<AudioBuffer>>();
+  private async synthNarration(key: string, text: string, rate: number, voice: string, pitch: number): Promise<AudioBuffer> {
+    const ctx = this.getContext();
+    if (!ctx) throw new Error('音声を初期化できません');
     let buf: AudioBuffer;
     if (isAivisVoice(voice)) {
       const speakerId = parseAivisSpeakerId(voice);
@@ -112,6 +125,8 @@ export class AudioMixer {
     }
     if (Math.abs(pitch - 1) > 0.001) buf = await this.resample(buf, pitch);
     this.narrationCache.set(key, buf);
+    // 直すたびに増えるので、古いものから捨てる（Mapは入れた順）
+    if (this.narrationCache.size > 800) { const old = this.narrationCache.keys().next().value; if (old !== undefined) this.narrationCache.delete(old); }
     return buf;
   }
 
