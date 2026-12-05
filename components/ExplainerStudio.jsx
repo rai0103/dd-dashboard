@@ -459,26 +459,31 @@ export default function ExplainerStudio() {
   };
 
   // ---------------- ニュース／キーワードを探す（最新の報道から候補を10件出し、選んだら台本まで作る） ----------------
-  const [cand, setCand] = useState({ kind: null, busy: false, items: [], error: "", picked: "" });
+  const [cand, setCand] = useState({ kind: null, busy: false, items: [], error: "", picked: "", past: [] });
   const [candRun, setCandRun] = useState(""); // 候補から作っている段階（参考情報の検索・URLの読み込み）
   const candNoteRef = useRef("");
   const candKindOf = (m) => (m === "keyword" ? "keyword" : "news");
   const findCandidates = async () => {
     const kind = candKindOf(mode);
-    setCand({ kind, busy: true, items: [], error: "", picked: "" });
+    setCand((c) => ({ kind, busy: true, items: [], error: "", picked: "", past: c.past }));
     try {
-      // 過去に動画にしたテーマは候補に出さない（記録が読めなくても探す）
-      let exclude = [];
-      try { const st = await getDraftState(); exclude = (Array.isArray(st.history) ? st.history : []).slice(-80).map((h) => h.theme).filter(Boolean); } catch (e) { /* 無視 */ }
+      // 過去に動画にしたテーマ（作成済み）はなるべく候補に出さない。それでも出てきたものは「作成済み」として選べなくする（記録が読めなくても探す）
+      let exclude = [], past = [];
+      try {
+        const hist = (await getDraftState()).history;
+        const h = Array.isArray(hist) ? hist : [];
+        exclude = h.slice(-80).map((x) => x.theme).filter(Boolean);
+        past = [...h.map((x) => x.theme), ...h.map((x) => x.title)].filter(Boolean);
+      } catch (e) { /* 無視 */ }
       const r = await findThemeCandidates(kind, 10, exclude);
       const items = Array.isArray(r?.items) ? r.items.filter((x) => x && x.theme) : [];
-      setCand({ kind, busy: false, items, error: items.length ? "" : "直近（数日以内）に報道された候補を確認できませんでした。少し時間をおいて、もう一度お試しください。", picked: "" });
+      setCand((c) => ({ kind, busy: false, items, error: items.length ? "" : "直近（数日以内）に報道された候補を確認できませんでした。少し時間をおいて、もう一度お試しください。", picked: "", past: [...new Set([...past, ...c.past])] }));
     } catch (e) {
       const m = e?.message || String(e);
       const error = /Failed to fetch|NetworkError|Load failed/i.test(m) ? "ローカルAIサーバー（http://localhost:4100）に接続できません。start-dd-dashboard で起動してください。"
         : /unknown action/.test(m) ? "ローカルAIサーバーが古いままです。start-dd-dashboard で起動し直してください。"
         : `候補を探せませんでした：${m}`;
-      setCand({ kind, busy: false, items: [], error, picked: "" });
+      setCand((c) => ({ kind, busy: false, items: [], error, picked: "", past: c.past }));
     }
   };
   // 選んだ候補を「今の話題」として作るための追加の指示（追加の指示が空のとき、または前回の候補の指示のままのときだけ入れる）
@@ -491,8 +496,9 @@ export default function ExplainerStudio() {
       ? `今話題の理由（${on}）：${sum || "直近のニュースで話題"}。用語の意味・仕組みの解説に加えて、この最新の動きと結びつけて説明する。`
       : `${today}時点で話題のニュース（${on}）として作る。${sum ? `概要：${sum}。` : ""}冒頭で今何が起きているかを示し、直近の出来事→背景・経緯→今後の見通し・注目点の順を基本にする。`;
   };
+  const isMadeCandidate = (it) => isSimilarTheme(it.theme, cand.past);
   const pickCandidate = async (it) => {
-    if (genBusy || candRun) return;
+    if (genBusy || candRun || isMadeCandidate(it)) return;
     const kind = cand.kind || candKindOf(mode);
     if (project && !confirm(`いまの台本を閉じて、「${it.theme}」の台本を新しく作ります。よろしいですか？（現在の台本は「台本を保存」で残せます）`)) return;
     const note = candidateNote(it, kind);
@@ -514,6 +520,9 @@ export default function ExplainerStudio() {
       await sleep(300);
       setCandRun("");
       await latestRef.current.handleGenerate(undefined, { skipConfirm: true });
+      // 作れたら、この一覧でも「作成済み」にする
+      await sleep(300);
+      if (!lastGenErrorRef.current && latestRef.current.project) setCand((c) => ({ ...c, past: [...c.past, it.theme] }));
     } finally {
       setCandRun("");
     }
@@ -2522,7 +2531,7 @@ export default function ExplainerStudio() {
               {(mode === "news" || mode === "keyword") && cand.kind === candKindOf(mode) && (cand.busy || cand.items.length > 0 || cand.error) && (
                 <div className="rounded p-2" style={{ background: C.bg, border: `1px solid ${C.borderSoft}` }}>
                   <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="text-[11px] font-semibold" style={{ color: C.textMuted }}>{cand.kind === "keyword" ? "今話題のキーワード" : "最新のニュース"}の候補{cand.items.length ? `（${cand.items.length}件）` : ""}<span className="font-normal" style={{ color: C.textDim }}>　クリックすると、テーマに入れて参考情報の検索→台本の作成まで進めます</span></span>
+                    <span className="text-[11px] font-semibold" style={{ color: C.textMuted }}>{cand.kind === "keyword" ? "今話題のキーワード" : "最新のニュース"}の候補{cand.items.length ? `（${cand.items.length}件${cand.items.some(isMadeCandidate) ? `・うち作成済み${cand.items.filter(isMadeCandidate).length}件` : ""}）` : ""}<span className="font-normal" style={{ color: C.textDim }}>　クリックすると、テーマに入れて参考情報の検索→台本の作成まで進めます</span></span>
                     {!cand.busy && <button onClick={() => setCand((c) => ({ ...c, kind: null, items: [], error: "" }))} title="候補を閉じる" style={{ background: "none", border: "none", color: C.textDim, cursor: "pointer", padding: 0 }}><X size={13} /></button>}
                   </div>
                   {cand.busy && <div className="text-[11px] py-1" style={{ color: C.textDim }}>最新の報道から候補を探しています（30秒〜1分ほどかかります）…</div>}
@@ -2532,9 +2541,13 @@ export default function ExplainerStudio() {
                     <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
                       {cand.items.map((it) => {
                         const picked = cand.picked === it.theme;
+                        const made = isMadeCandidate(it);
                         return (
-                          <button key={it.theme} onClick={() => pickCandidate(it)} disabled={genBusy || !!candRun} className="text-left rounded px-2 py-1.5" style={{ background: picked ? "rgba(69,196,176,0.12)" : C.panel, border: `1px solid ${picked ? C.teal : C.borderSoft}`, cursor: genBusy || candRun ? "default" : "pointer", opacity: (genBusy || candRun) && !picked ? 0.6 : 1 }}>
-                            <div className="text-[12px] font-semibold" style={{ color: C.text }}>{it.theme}</div>
+                          <button key={it.theme} onClick={() => pickCandidate(it)} disabled={genBusy || !!candRun || made} title={made ? "作成済みのテーマです（自動ドラフトの「作ったテーマの記録」にあります）" : undefined} className="text-left rounded px-2 py-1.5" style={{ background: made ? "transparent" : picked ? "rgba(69,196,176,0.12)" : C.panel, border: `1px ${made ? "dashed" : "solid"} ${picked && !made ? C.teal : C.borderSoft}`, cursor: made || genBusy || candRun ? "default" : "pointer", opacity: made ? 0.55 : (genBusy || candRun) && !picked ? 0.6 : 1 }}>
+                            <div className="text-[12px] font-semibold flex items-start gap-1.5" style={{ color: made ? C.textDim : C.text }}>
+                              {made && <span className="shrink-0 text-[10px] font-semibold px-1.5 rounded flex items-center gap-0.5" style={{ color: C.amber, border: `1px solid ${C.amber}`, marginTop: 1 }}><Check size={10} /> 作成済み</span>}
+                              <span>{it.theme}</span>
+                            </div>
                             <div className="text-[10px] mt-0.5" style={{ color: C.textDim }}>{it.date ? `${Number(it.date.slice(5, 7))}/${Number(it.date.slice(8, 10))}　` : ""}{it.summary}</div>
                           </button>
                         );
