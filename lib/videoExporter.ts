@@ -23,11 +23,27 @@ const MIME_CANDIDATES: { mime: string; ext: 'mp4' | 'webm' }[] = [
   { mime: 'video/mp4', ext: 'mp4' },
 ];
 
+/**
+ * 動画の長さ（秒）から、録画の映像ビットレートを決める。
+ * 長尺（10分前後）を以前の4Mbpsで録画すると150MB前後になり、YouTubeへのアップロードを頼むとき
+ * （Museがブラウザからアップロードする等）に大きすぎて渡せないことがあったため、
+ * ファイル全体が maxMB を超えない値まで下げる（スライド中心の映像なので、1.2Mbps程度でも見た目はほぼ変わらない）。
+ * 短い動画（ショート等）は今までどおり4Mbps。
+ */
+export const MAX_VIDEO_BPS = 4_000_000;
+export const MIN_VIDEO_BPS = 1_200_000;
+export const AUDIO_BPS = 128_000;
+export function videoBitrateFor(expectedSec?: number, maxMB = 95): number {
+  if (!expectedSec || !(expectedSec > 0)) return MAX_VIDEO_BPS;
+  const total = (maxMB * 1_000_000 * 8) / (expectedSec + 5); // 先頭の待ち・終わりの余白のぶん少し長めに見る
+  return Math.round(Math.min(MAX_VIDEO_BPS, Math.max(MIN_VIDEO_BPS, total - AUDIO_BPS)));
+}
+
 export class VideoExporter {
   /**
    * 録画開始。Canvas の映像と、（あれば）BGM の音声を1本にまとめて録画する
    */
-  startRecording(canvas: HTMLCanvasElement, audioStream: MediaStream | null, fps: number = 30): RecordingHandle {
+  startRecording(canvas: HTMLCanvasElement, audioStream: MediaStream | null, fps: number = 30, opts: { expectedSec?: number; maxMB?: number } = {}): RecordingHandle {
     const canvasStream: MediaStream | undefined = (canvas as any).captureStream?.(fps);
     if (!canvasStream) throw new Error('このブラウザは Canvas の録画に対応していません');
 
@@ -41,8 +57,8 @@ export class VideoExporter {
     const chunks: Blob[] = [];
     const recorder = new MediaRecorder(stream, {
       mimeType: picked.mime,
-      videoBitsPerSecond: 4_000_000,
-      audioBitsPerSecond: 128_000,
+      videoBitsPerSecond: videoBitrateFor(opts.expectedSec, opts.maxMB),
+      audioBitsPerSecond: AUDIO_BPS,
     });
     recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
     // 録画した長さ（ミリ秒）。WebMには長さが書かれないため、止めた後にこの値をファイルへ書き足す

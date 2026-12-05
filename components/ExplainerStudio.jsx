@@ -2079,7 +2079,8 @@ export default function ExplainerStudio() {
       // 人物の動画を先頭にそろえてから録画を始める（出だしで人物が消えないように）。そろわなくても20秒で先に進む
       await Promise.race([r.prepare(0), new Promise((res) => setTimeout(res, 20000))]);
       if (bgmUrl) await mixer().playBGM(bgmUrl, bgmVolume, true);
-      handle = exporter.startRecording(canvas, audioStream, 30);
+      // 長尺はファイルが大きくなりすぎないよう、長さに合わせて画質（ビットレート）を決める（YouTubeへのアップロードで渡せるように）
+      handle = exporter.startRecording(canvas, audioStream, 30, { expectedSec: pr.total });
       // MediaRecorder開始直後の数フレームはエンコーダーが安定せず、ファイルの先頭が壊れることがごくまれにあるため、
       // 1コマ目を数フレーム分あらかじめ録画してから本編を始める（音声はまだ鳴らさないため、音ズレは発生しない）
       await new Promise((resolve) => {
