@@ -34,6 +34,11 @@ export { THEME_GENRES, pickGenres, genreLabel } from './autoDraftTheme';
 export const trendingThemes = (count: number, exclude: string[], genres?: { label: string; hint: string }[]): Promise<{ themes: string[]; items?: { genre: string; theme: string }[] }> =>
   post({ action: 'trending', count, exclude, ...(genres && genres.length ? { genres } : {}) });
 
+/** 動画作成画面の「ニュースを探す／キーワードを探す」の候補（報道日・テーマ・なぜ今話題かのひとこと） */
+export interface ThemeCandidate { date: string; theme: string; summary: string }
+export const findThemeCandidates = (kind: 'news' | 'keyword', count: number, exclude: string[]): Promise<{ items: ThemeCandidate[] }> =>
+  post({ action: 'candidates', kind, count, exclude });
+
 /** 台本で使っている画像のID */
 function imageIds(project: any): string[] {
   const ids = new Set<string>();

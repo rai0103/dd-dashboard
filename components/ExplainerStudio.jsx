@@ -36,7 +36,7 @@ import { generateImage } from "@/lib/explainer/imageClient";
 import { searchFreeImages, fetchFreeImage, rankFreeImages } from "@/lib/explainer/freeImageClient";
 import { researchTopic } from "@/lib/explainer/researchClient";
 import DraftPanel from "@/components/DraftPanel";
-import { addDraftHistory, exportDraft, backupProject, getDraftState, saveDraftSchedule, saveDraftStatus, trendingThemes, setHistorySequel, isSimilarTheme, THEME_GENRES, pickGenres } from "@/lib/explainer/autoDraft";
+import { addDraftHistory, exportDraft, backupProject, getDraftState, saveDraftSchedule, saveDraftStatus, trendingThemes, findThemeCandidates, setHistorySequel, isSimilarTheme, THEME_GENRES, pickGenres } from "@/lib/explainer/autoDraft";
 import { safeFileName, canPickFolder, getSavedFolder, pickFolder, ensureWritable, saveBundle, descriptionText } from "@/lib/explainer/exportBundle";
 import { exportVideoProfile, importVideoProfile } from "@/lib/videoProfileSnapshot";
 import AutoScheduleStudio from "@/components/AutoScheduleStudio";
@@ -458,6 +458,67 @@ export default function ExplainerStudio() {
     }
   };
 
+  // ---------------- ニュース／キーワードを探す（最新の報道から候補を10件出し、選んだら台本まで作る） ----------------
+  const [cand, setCand] = useState({ kind: null, busy: false, items: [], error: "", picked: "" });
+  const [candRun, setCandRun] = useState(""); // 候補から作っている段階（参考情報の検索・URLの読み込み）
+  const candNoteRef = useRef("");
+  const candKindOf = (m) => (m === "keyword" ? "keyword" : "news");
+  const findCandidates = async () => {
+    const kind = candKindOf(mode);
+    setCand({ kind, busy: true, items: [], error: "", picked: "" });
+    try {
+      // 過去に動画にしたテーマは候補に出さない（記録が読めなくても探す）
+      let exclude = [];
+      try { const st = await getDraftState(); exclude = (Array.isArray(st.history) ? st.history : []).slice(-80).map((h) => h.theme).filter(Boolean); } catch (e) { /* 無視 */ }
+      const r = await findThemeCandidates(kind, 10, exclude);
+      const items = Array.isArray(r?.items) ? r.items.filter((x) => x && x.theme) : [];
+      setCand({ kind, busy: false, items, error: items.length ? "" : "直近（数日以内）に報道された候補を確認できませんでした。少し時間をおいて、もう一度お試しください。", picked: "" });
+    } catch (e) {
+      const m = e?.message || String(e);
+      const error = /Failed to fetch|NetworkError|Load failed/i.test(m) ? "ローカルAIサーバー（http://localhost:4100）に接続できません。start-dd-dashboard で起動してください。"
+        : /unknown action/.test(m) ? "ローカルAIサーバーが古いままです。start-dd-dashboard で起動し直してください。"
+        : `候補を探せませんでした：${m}`;
+      setCand({ kind, busy: false, items: [], error, picked: "" });
+    }
+  };
+  // 選んだ候補を「今の話題」として作るための追加の指示（追加の指示が空のとき、または前回の候補の指示のままのときだけ入れる）
+  const candidateNote = (it, kind) => {
+    const d = new Date();
+    const today = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+    const on = it.date ? `${it.date.replace(/^(\d{4})-0?(\d{1,2})-0?(\d{1,2})$/, "$1年$2月$3日")}ごろの報道` : "直近の報道";
+    const sum = String(it.summary || "").trim().replace(/[。．.]$/, "");
+    return kind === "keyword"
+      ? `今話題の理由（${on}）：${sum || "直近のニュースで話題"}。用語の意味・仕組みの解説に加えて、この最新の動きと結びつけて説明する。`
+      : `${today}時点で話題のニュース（${on}）として作る。${sum ? `概要：${sum}。` : ""}冒頭で今何が起きているかを示し、直近の出来事→背景・経緯→今後の見通し・注目点の順を基本にする。`;
+  };
+  const pickCandidate = async (it) => {
+    if (genBusy || candRun) return;
+    const kind = cand.kind || candKindOf(mode);
+    if (project && !confirm(`いまの台本を閉じて、「${it.theme}」の台本を新しく作ります。よろしいですか？（現在の台本は「台本を保存」で残せます）`)) return;
+    const note = candidateNote(it, kind);
+    const prevNote = candNoteRef.current;
+    candNoteRef.current = note;
+    setCand((c) => ({ ...c, picked: it.theme }));
+    setMode(kind); setTopic(it.theme); setRefs([]);
+    setExtraInstruction((cur) => (!cur.trim() || cur === prevNote ? note : cur));
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    try {
+      setCandRun(`「${it.theme}」の参考情報をWebで集めています…`);
+      for (let i = 0; i < 30 && latestRef.current.topic !== it.theme; i++) await sleep(100);
+      await sleep(200);
+      await latestRef.current.runResearch();
+      setCandRun("参考URLを読み込んでいます…");
+      for (let i = 0; i < 90 && latestRef.current.refs.some((r) => r.kind === "url" && r.status === "pending"); i++) await sleep(1000);
+      // 読み込めなかったURLは外す（台本の作成を止めないように）
+      setRefs((rs) => rs.filter((r) => !(r.kind === "url" && r.status !== "ok" && !r.text)));
+      await sleep(300);
+      setCandRun("");
+      await latestRef.current.handleGenerate(undefined, { skipConfirm: true });
+    } finally {
+      setCandRun("");
+    }
+  };
+
   // ---------------- プロジェクト（台本） ----------------
   const [project, setProject] = useState(() => {
     try {
@@ -773,11 +834,11 @@ export default function ExplainerStudio() {
     } catch (e) { if (e?.code !== "ABORTED") setGenError(errMsg(e)); }
     finally { setGenBusy(false); setGenProgress(null); abortRef.current = null; }
   };
-  const handleGenerate = async (minutesOverride) => {
+  const handleGenerate = async (minutesOverride, opts = {}) => {
     const minutes = typeof minutesOverride === "number" ? minutesOverride : targetMinutes;
     if (!topic.trim()) { const m = "テーマ（ニュースやキーワード）を入力してください。"; setGenError(m); lastGenErrorRef.current = m; return; }
     if (refs.some((r) => r.kind === "url" && r.status === "pending")) { const m = "URLの読み込みが終わるまでお待ちください。"; setGenError(m); lastGenErrorRef.current = m; return; }
-    if (project && !confirm(`いまの台本を、${minutes}分以内・声の速さ${rate.toFixed(2)}xに合わせて新しく作り直します。よろしいですか？（現在の台本は「台本を保存」で残せます）`)) return;
+    if (project && !opts.skipConfirm && !confirm(`いまの台本を、${minutes}分以内・声の速さ${rate.toFixed(2)}xに合わせて新しく作り直します。よろしいですか？（現在の台本は「台本を保存」で残せます）`)) return;
     if (minutes !== targetMinutes) setTargetMinutes(minutes);
     setGenBusy(true); setGenError(""); lastGenErrorRef.current = null;
     const ac = new AbortController(); abortRef.current = ac;
@@ -2158,7 +2219,7 @@ export default function ExplainerStudio() {
   // 予約テーマ（なければ前日の話題のニュース）で、リサーチ→台本→画像まで作り、drafts/pending に保存する。
   // 動画の書き出し・アップロードはしない（画像の確認から先は、ユーザーが普段の画面で行う）。
   const latestRef = useRef({});
-  latestRef.current = { handleGenerate, runResearch, project, refs, genProgress, imgAutoEnabled, imgShare, imgAiShare, bgShare };
+  latestRef.current = { handleGenerate, runResearch, project, refs, genProgress, imgAutoEnabled, imgShare, imgAiShare, bgShare, topic };
   useEffect(() => {
     const qs = new URLSearchParams(window.location.search);
     if (qs.get("autodraft") !== "1") return;
@@ -2188,6 +2249,12 @@ export default function ExplainerStudio() {
     try { starts = Number(sessionStorage.getItem(`autodraft-starts-${run}`) || "0"); sessionStorage.setItem(`autodraft-starts-${run}`, String(starts + 1)); } catch (e) { /* 無視 */ }
     if (starts >= 4) return;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    // 開発サーバーがページを読み込み直すと、通信中の取得が「Failed to fetch」で失敗する。
+    // そのときに「終わった」と記録すると、読み込み直したページが続きから再開できない（12/4・12/5の朝に0件で終わった原因）。
+    // ページを離れる途中なら記録せずに終わり、読み込み直したページに続きを任せる。
+    let leaving = false;
+    window.addEventListener("pagehide", () => { leaving = true; });
+    const isNetErr = (e) => /Failed to fetch|NetworkError|Load failed|network/i.test(String(e?.message || e));
     (async () => {
       let status = { state: "running", startedAt: Date.now(), run, results: [] };
       try {
@@ -2240,7 +2307,15 @@ export default function ExplainerStudio() {
             const past = [...history.map((h) => h.theme), ...history.map((h) => h.title).filter(Boolean), ...doneThemes, ...queue.map((q) => q.theme)];
             // ジャンル：予約で選んだジャンル（無ければ全ジャンル）から、1本ずつシャッフルで割り当てる
             const slots = pickGenres(sch.genres, want - queue.length).map((k) => THEME_GENRES.find((g) => g.key === k));
-            const { themes, items } = await trendingThemes(want - queue.length + 3, past, slots.map((g) => ({ label: g.label, hint: g.hint })));
+            // 通信が切れたときは、少し待って3回まで取り直す
+            let got = null;
+            for (let a = 0; ; a++) {
+              try { got = await trendingThemes(want - queue.length + 3, past, slots.map((g) => ({ label: g.label, hint: g.hint }))); break; } catch (e) {
+                if (leaving || !isNetErr(e) || a >= 2) throw e;
+                await sleep(8000);
+              }
+            }
+            const { themes, items } = got;
             const fresh = (t) => !isSimilarTheme(t, [...past, ...queue.map((q) => q.theme)]);
             if (Array.isArray(items) && items.length) {
               for (const g of slots) {
@@ -2250,7 +2325,10 @@ export default function ExplainerStudio() {
             }
             for (const t of themes) { if (queue.length >= want) break; if (fresh(t)) { const it = (items || []).find((x) => x.theme === t); queue.push({ theme: t, mode: "news", source: "auto", date: it?.date, note: timelyNote(it?.date) }); } }
             if (!queue.some((q) => q.source === "auto")) status.message = "直近（数日以内）に報道された話題を確認できなかったため、話題のニュースからの自動生成は見送りました（古い話題で作らないため）。";
-          } catch (e) { status.message = `話題のニュースを取得できませんでした：${e?.message || e}`; }
+          } catch (e) {
+            if (leaving) return; // 読み込み直したページが続きから再開する
+            status.message = `話題のニュースを取得できませんでした：${e?.message || e}`;
+          }
         }
         // 進み具合を status.step に書き出す（scripts/auto-draft.mjs がログに残し、止まった場所が分かるようにする）
         let curTheme = "", lastStep = "";
@@ -2291,6 +2369,7 @@ export default function ExplainerStudio() {
             }
             status.results.push({ theme: q.theme, ok: true, ...(q.genre ? { genre: q.genre } : {}) });
           } catch (e) {
+            if (leaving) return; // 読み込み直したページがこのテーマからやり直す
             status.results.push({ theme: q.theme, ok: false, error: e?.message || String(e), ...(q.genre ? { genre: q.genre } : {}) });
             // 「すぐ」の予約は失敗しても外す（10分ごとに作り直し続けないように）
             if (q.urgent) {
@@ -2301,8 +2380,10 @@ export default function ExplainerStudio() {
           await saveDraftStatus(status).catch(() => {});
         }
         clearInterval(ticker);
+        if (leaving) return;
         await saveDraftStatus({ ...status, state: "done", finishedAt: Date.now() });
       } catch (e) {
+        if (leaving) return;
         await saveDraftStatus({ ...status, state: "error", finishedAt: Date.now(), message: e?.message || String(e) }).catch(() => {});
       }
     })();
@@ -2434,7 +2515,34 @@ export default function ExplainerStudio() {
                   <button key={k} onClick={() => handleModeClick(k)} className="text-[11px] px-2.5 py-1 rounded" style={{ color: mode === k ? C.bg : C.textMuted, background: mode === k ? C.teal : "transparent", border: `1px solid ${C.borderSoft}`, cursor: "pointer", fontWeight: mode === k ? 700 : 400 }}>{l}</button>
                 ))}
                 <input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder={mode === "news" ? "例：日銀が政策金利を0.75%に引き上げ" : mode === "stock" ? "例：2026年10月28日（消去・書き換え可）" : mode === "sp500" ? "例：S&P500　最新分析（消去・書き換え可）" : "例：インフレ／NISA／半導体の微細化"} className="flex-1 min-w-[220px] px-2 py-1.5 rounded text-sm" style={inputStyle} />
+                {(mode === "news" || mode === "keyword") && (
+                  <button onClick={findCandidates} disabled={cand.busy || genBusy || !!candRun} title="最新の報道から候補を10件探します。候補をクリックすると、参考情報の検索から台本の作成まで進めます" className="text-[11px] px-2.5 py-1.5 rounded flex items-center gap-1" style={{ ...btn("primary"), opacity: cand.busy || genBusy || candRun ? 0.6 : 1 }}><Search size={12} /> {cand.busy ? "探しています…" : mode === "keyword" ? "キーワードを探す" : "ニュースを探す"}</button>
+                )}
               </div>
+              {(mode === "news" || mode === "keyword") && cand.kind === candKindOf(mode) && (cand.busy || cand.items.length > 0 || cand.error) && (
+                <div className="rounded p-2" style={{ background: C.bg, border: `1px solid ${C.borderSoft}` }}>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[11px] font-semibold" style={{ color: C.textMuted }}>{cand.kind === "keyword" ? "今話題のキーワード" : "最新のニュース"}の候補{cand.items.length ? `（${cand.items.length}件）` : ""}<span className="font-normal" style={{ color: C.textDim }}>　クリックすると、テーマに入れて参考情報の検索→台本の作成まで進めます</span></span>
+                    {!cand.busy && <button onClick={() => setCand((c) => ({ ...c, kind: null, items: [], error: "" }))} title="候補を閉じる" style={{ background: "none", border: "none", color: C.textDim, cursor: "pointer", padding: 0 }}><X size={13} /></button>}
+                  </div>
+                  {cand.busy && <div className="text-[11px] py-1" style={{ color: C.textDim }}>最新の報道から候補を探しています（30秒〜1分ほどかかります）…</div>}
+                  {cand.error && <div className="text-[11px] py-1" style={{ color: C.amber }}>{cand.error}</div>}
+                  {candRun && <div className="text-[11px] py-1" style={{ color: C.teal }}>{candRun}</div>}
+                  {cand.items.length > 0 && (
+                    <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
+                      {cand.items.map((it) => {
+                        const picked = cand.picked === it.theme;
+                        return (
+                          <button key={it.theme} onClick={() => pickCandidate(it)} disabled={genBusy || !!candRun} className="text-left rounded px-2 py-1.5" style={{ background: picked ? "rgba(69,196,176,0.12)" : C.panel, border: `1px solid ${picked ? C.teal : C.borderSoft}`, cursor: genBusy || candRun ? "default" : "pointer", opacity: (genBusy || candRun) && !picked ? 0.6 : 1 }}>
+                            <div className="text-[12px] font-semibold" style={{ color: C.text }}>{it.theme}</div>
+                            <div className="text-[10px] mt-0.5" style={{ color: C.textDim }}>{it.date ? `${Number(it.date.slice(5, 7))}/${Number(it.date.slice(8, 10))}　` : ""}{it.summary}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
               {(mode === "stock" || mode === "sp500") && (() => {
                 // [Stage E-15] 動画に使う実データの期間を表示する（ダッシュボードを開いた時点のデータが使われるため、古い・未取得に気づけるように）
                 const snap = primaryStockSnapshot();

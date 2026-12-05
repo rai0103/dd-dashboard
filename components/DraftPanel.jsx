@@ -55,12 +55,26 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
       const k = { ...(m ? { theme: m[2].trim(), mode: "keyword" } : { theme: l.trim(), mode: "news" }), ...(note ? { note } : {}) };
       return urgentThemes.has(k.theme) ? { ...k, urgent: true } : k;
     }).filter((k) => k.theme);
+    // この画面を開いたあとに、ほかの場所（遠隔予約・別のタブ）で追加された予約は消さずに残す
+    // （開いたままの古い一覧で保存して、あとから追加された予約が消えたことがあったため）
+    let kept = 0;
+    try {
+      const cur = await getDraftState();
+      const seenAtLoad = new Set((sch.keywords || []).map((k) => k.theme));
+      const onServer = new Set((cur.schedule?.keywords || []).map((k) => k.theme));
+      // 開いたあとに自動生成で作り終えた（予約から外れた）テーマは、古い一覧から戻さない
+      for (let i = keywords.length - 1; i >= 0; i--) if (seenAtLoad.has(keywords[i].theme) && !onServer.has(keywords[i].theme)) keywords.splice(i, 1);
+      for (const k of cur.schedule?.keywords || []) {
+        if (!k?.theme || seenAtLoad.has(k.theme) || keywords.some((x) => x.theme === k.theme)) continue;
+        keywords.push(k); kept++;
+      }
+    } catch (e) { /* 読めなければ画面の一覧のまま保存する */ }
     try {
       // 自動生成のChromeは普段のブラウザと設定が別なので、今の設定（声・画像の割合など）も一緒に渡しておく
       if (onSaveProfile) await onSaveProfile().catch(() => {});
       // 画像の自動挿入の設定は、予約そのものにも保存する（設定の控えに頼らず、確実に夜間の生成で使う）
       const r = await saveDraftSchedule({ ...sch, keywords, minutes, ...(imageSettings ? { images: imageSettings } : {}) });
-      setMsg(r?.task && r.task.ok === false ? `保存しました（タスクの登録に失敗：${r.task.error}）` : `保存しました${sch.enabled ? `（毎日${sch.time}に自動で作ります）` : "（自動生成はオフ）"}`);
+      setMsg(r?.task && r.task.ok === false ? `保存しました（タスクの登録に失敗：${r.task.error}）` : `保存しました${sch.enabled ? `（毎日${sch.time}に自動で作ります）` : "（自動生成はオフ）"}${kept ? `。ほかの場所で追加された予約${kept}件も残しました` : ""}`);
       load();
     } catch (e) {
       setMsg(`保存できませんでした：${e.message}`);

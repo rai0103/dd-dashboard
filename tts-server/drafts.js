@@ -181,6 +181,49 @@ async function trending(researchWithGemini, n, exclude, genres) {
   return { themes: items.map((x) => x.theme), items: uniq.length ? items : [] };
 }
 
+/** 「YYYY-MM-DD｜テーマ｜ひとこと」の行を読む（日付が無い・読めない行は null） */
+function parseCandidateLine(raw) {
+  const parts = cleanLine(raw).split(/\s*[|｜]\s*/).map((x) => x.trim()).filter(Boolean);
+  const di = parts.findIndex((x) => /^\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?$/.test(x));
+  if (di < 0 || parts.length < 2) return null;
+  const m = parts[di].match(/^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/);
+  const date = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  const rest = parts.filter((_, i) => i !== di).map((x) => cleanLine(x));
+  return { date, theme: rest[0] || '', summary: rest.slice(1).join(' ').slice(0, 80) };
+}
+
+/**
+ * 動画作成画面の「ニュースを探す／キーワードを探す」：直近（今日から FRESH_DAYS 日以内）の報道から、
+ * ニュースのテーマ（kind='news'）または今話題の用語（kind='keyword'）の候補を n 件集める。
+ * 各候補には報道日と「なぜ今話題か」のひとことを付け、古い話題は除く（最後にもう一度「今の話題か」を確かめる）。
+ */
+async function candidates(researchWithGemini, kind, n, exclude) {
+  const now = new Date();
+  const from = new Date(now.getTime() - FRESH_DAYS * 86400000);
+  const period = `${jaDate(from)}〜${jaDate(now)}`;
+  const ex = exclude.length ? `\n次の話題は過去に動画にしたので、同じ話題（言い方を変えたものも含む）は除いてください：${exclude.slice(-120).join('、')}` : '';
+  const freshRule = `今日は${jaDate(now)}です。${period}に報道された新しい出来事・発表に関するものだけにしてください。年に注意し、前年・前々年など過去の同じ時期の出来事は絶対に含めないでください。最新のWeb情報で、報道日を確認したものだけにしてください。`;
+  const want = n + 5;
+  const prompt = kind === 'keyword'
+    ? `直近のニュースでよく使われている・話題になっている、経済・金融・投資・マーケット・ビジネス・テクノロジー・政策の用語・キーワード（例：黄金株、TOB、利下げ、生成AI、関税）の中から、「キーワード（用語）解説」のYouTube動画のテーマに向くものを${want}件挙げてください。${freshRule}どの用語も、直近の報道で「なぜ今話題か」が確認できるものにしてください。いろいろな分野から選び、同じ出来事の用語ばかりにしないでください。\n出力は1行に1件、「報道日（YYYY-MM-DD）｜用語（20字以内）｜今話題の理由（40字以内）」の形だけで書いてください（例：${ymd(now)}｜黄金株｜東京電力の再編で国が保有する方針と報道）。番号・記号・説明・前置きは書かないでください。${ex}`
+    : `直近に話題になったニュース（日本と世界の経済・金融・マーケット・企業・政策・テクノロジー・社会）の中から、「ニュース解説」のYouTube動画のテーマに向くものを${want}件挙げてください。${freshRule}いろいろな分野から選んでください。\n出力は1行に1件、「報道日（YYYY-MM-DD）｜テーマ（30字以内）｜ひとこと説明（40字以内）」の形だけで書いてください（例：${ymd(now)}｜日銀が政策金利を0.75%に引き上げ｜17年ぶりの水準、住宅ローン金利にも影響）。番号・記号・説明・前置きは書かないでください。${ex}`;
+  const r = await researchWithGemini(prompt);
+  if (r.error && !r.text) throw new Error(r.error);
+  let items = [];
+  const seen = new Set();
+  for (const raw of String(r.text || '').split(/\r?\n/)) {
+    const x = parseCandidateLine(raw);
+    if (!x || !okTheme(x.theme) || !isFreshDate(x.date, now)) continue;
+    const key = x.theme.replace(/[\s　]/g, '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(x);
+  }
+  items = await verifyFresh(researchWithGemini, items, now);
+  items.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  return { items: items.slice(0, n) };
+}
+
 /** 処理したら true を返す */
 async function handleDrafts(req, res, pathname, deps) {
   if (pathname !== '/api/drafts' && pathname !== '/api/drafts/blob') return false;
@@ -303,6 +346,11 @@ async function handleDrafts(req, res, pathname, deps) {
         send(res, 200, out);
         return true;
       }
+      case 'candidates': {
+        const out = await candidates(deps.researchWithGemini, b.kind === 'keyword' ? 'keyword' : 'news', Math.min(20, Math.max(1, Number(b.count) || 10)), Array.isArray(b.exclude) ? b.exclude.map(String) : []);
+        send(res, 200, out);
+        return true;
+      }
       default: send(res, 400, { error: 'unknown action' }); return true;
     }
   } catch (e) {
@@ -311,4 +359,4 @@ async function handleDrafts(req, res, pathname, deps) {
   }
 }
 
-module.exports = { handleDrafts, _test: { parseThemeLine, isFreshDate, verifyFresh, trending } };
+module.exports = { handleDrafts, _test: { parseThemeLine, parseCandidateLine, isFreshDate, verifyFresh, trending, candidates } };
