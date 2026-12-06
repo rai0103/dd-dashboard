@@ -11,6 +11,7 @@ import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadi
 import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
 import LowPolyModal from "@/components/LowPolyModal";
+import { blurImage } from "@/lib/explainer/blur";
 import ImageFitModal, { FitThumb } from "@/components/ImageFitModal";
 import SceneImagePicker from "@/components/SceneImagePicker";
 import WebImageSearchPanel from "@/components/WebImageSearchPanel";
@@ -472,31 +473,34 @@ export default function ExplainerStudio() {
   };
 
   // ---------------- ニュース／キーワードを探す（最新の報道から候補を10件出し、選んだら台本まで作る） ----------------
-  const [cand, setCand] = useState({ kind: null, busy: false, items: [], error: "", picked: "", past: [] });
+  const [cand, setCand] = useState({ kind: null, busy: false, items: [], error: "", picked: "", past: [], reserved: {}, msg: "" });
+  const [draftReloadKey, setDraftReloadKey] = useState(0); // 予約を足したら、自動ドラフトの欄を読み直す
   const [candRun, setCandRun] = useState(""); // 候補から作っている段階（参考情報の検索・URLの読み込み）
   const candNoteRef = useRef("");
   const candKindOf = (m) => (m === "keyword" ? "keyword" : "news");
   const findCandidates = async () => {
     const kind = candKindOf(mode);
-    setCand((c) => ({ kind, busy: true, items: [], error: "", picked: "", past: c.past }));
+    setCand((c) => ({ kind, busy: true, items: [], error: "", picked: "", past: c.past, reserved: {}, msg: "" }));
     try {
       // 過去に動画にしたテーマ（作成済み）はなるべく候補に出さない。それでも出てきたものは「作成済み」として選べなくする（記録が読めなくても探す）
-      let exclude = [], past = [];
+      let exclude = [], past = [], reserved = {};
       try {
-        const hist = (await getDraftState()).history;
+        const st0 = await getDraftState();
+        for (const k of st0.schedule?.keywords || []) reserved[k.theme] = k.urgent ? "now" : "tomorrow";
+        const hist = st0.history;
         const h = Array.isArray(hist) ? hist : [];
         exclude = h.slice(-80).map((x) => x.theme).filter(Boolean);
         past = [...h.map((x) => x.theme), ...h.map((x) => x.title)].filter(Boolean);
       } catch (e) { /* 無視 */ }
       const r = await findThemeCandidates(kind, 10, exclude);
       const items = Array.isArray(r?.items) ? r.items.filter((x) => x && x.theme) : [];
-      setCand((c) => ({ kind, busy: false, items, error: items.length ? "" : "直近（数日以内）に報道された候補を確認できませんでした。少し時間をおいて、もう一度お試しください。", picked: "", past: [...new Set([...past, ...c.past])] }));
+      setCand((c) => ({ kind, busy: false, items, error: items.length ? "" : "直近（数日以内）に報道された候補を確認できませんでした。少し時間をおいて、もう一度お試しください。", picked: "", past: [...new Set([...past, ...c.past])], reserved, msg: "" }));
     } catch (e) {
       const m = e?.message || String(e);
       const error = /Failed to fetch|NetworkError|Load failed/i.test(m) ? "ローカルAIサーバー（http://localhost:4100）に接続できません。start-dd-dashboard で起動してください。"
         : /unknown action/.test(m) ? "ローカルAIサーバーが古いままです。start-dd-dashboard で起動し直してください。"
         : `候補を探せませんでした：${m}`;
-      setCand((c) => ({ kind, busy: false, items: [], error, picked: "", past: c.past }));
+      setCand((c) => ({ kind, busy: false, items: [], error, picked: "", past: c.past, reserved: c.reserved, msg: "" }));
     }
   };
   // 選んだ候補を「今の話題」として作るための追加の指示（追加の指示が空のとき、または前回の候補の指示のままのときだけ入れる）
@@ -510,6 +514,26 @@ export default function ExplainerStudio() {
       : `${today}時点で話題のニュース（${on}）として作る。${sum ? `概要：${sum}。` : ""}冒頭で今何が起きているかを示し、直近の出来事→背景・経緯→今後の見通し・注目点の順を基本にする。`;
   };
   const isMadeCandidate = (it) => isSimilarTheme(it.theme, cand.past);
+  // 候補を予約する：when="now"＝すぐ作成（10分ごとの予約チェックで、裏で台本と画像まで作って下書きに保存）、"tomorrow"＝翌朝の自動生成で作る
+  const reserveCandidate = async (it, when) => {
+    const kind = cand.kind || candKindOf(mode);
+    const note = candidateNote(it, kind) + (when === "tomorrow" ? "予約したあとに作るので、作成する時点の最新の状況も調べて反映する。" : "");
+    try {
+      const st = await getDraftState();
+      const kw = Array.isArray(st.schedule?.keywords) ? st.schedule.keywords : [];
+      if (!kw.some((k) => k.theme === it.theme)) {
+        await saveDraftSchedule({ ...st.schedule, keywords: [...kw, { theme: it.theme, mode: kind, note, ...(when === "now" ? { urgent: true } : {}) }] }, false);
+      }
+      const ahead = kw.filter((k) => (when === "now" ? k.urgent : !k.urgent)).length;
+      const msg = when === "now"
+        ? `「${it.theme}」を、すぐ作成の予約に入れました。10分ほどで裏で台本と画像まで作り、「自動ドラフト」の下書きに保存します（この画面の作業はそのまま続けられます）。`
+        : `「${it.theme}」を、明日の朝（${st.schedule?.time || "03:30"}）の自動生成に予約しました。${st.schedule?.enabled ? "" : "※自動生成がオフになっています。「自動ドラフト」の欄でオンにしてください。"}${ahead >= (st.schedule?.count || 1) ? `※先に予約されたテーマが${ahead}件あるため、1日${st.schedule?.count || 1}本ずつ順番に作ります。` : ""}`;
+      setCand((c) => ({ ...c, reserved: { ...c.reserved, [it.theme]: when }, msg }));
+      setDraftReloadKey((k) => k + 1);
+    } catch (e) {
+      setCand((c) => ({ ...c, msg: `予約できませんでした：${e?.message || e}（ローカルAIサーバーが起動しているか確認してください）` }));
+    }
+  };
   const pickCandidate = async (it) => {
     if (genBusy || candRun || isMadeCandidate(it)) return;
     const kind = cand.kind || candKindOf(mode);
@@ -1421,6 +1445,29 @@ export default function ExplainerStudio() {
     const idx = scenes.findIndex((s) => s.id === sc.id);
     if (idx >= 0) previewSceneAt(idx);
   };
+  // [背景のボカシ（すぐ）] 「ボカシ加工」の1回目は、拡大画面を開かずに背景全体を強さ10でぼかして付け替える。
+  // プレビューの再生（ナレーション・進行）は止めない。すでにぼかした背景なら、今までどおり拡大画面で範囲・強さを直す
+  const QUICK_BLUR_STRENGTH = 10;
+  const [quickBlurBusyId, setQuickBlurBusyId] = useState(null);
+  const isBlurredImage = (im) => !!im && (/ボカシ/.test(im.credit?.modified || "") || /^(?:ai-)?blur-/i.test(im.name || ""));
+  const quickBlurBg = async (sc) => {
+    const old = images.find((im) => im.id === sc.bgImageId);
+    if (!old) return;
+    const noDerivs = old.credit && /\bND\b|NoDerivs|改変禁止/i.test(`${old.credit.source || ""} ${old.credit.credit || ""}`);
+    if (isBlurredImage(old) || noDerivs) { setPolyTool("blur"); setBgPolyOpenId(sc.id); return; }
+    setQuickBlurBusyId(sc.id); setImgGenError("");
+    try {
+      const blob = await blurImage(old.blob, { strength: QUICK_BLUR_STRENGTH });
+      const credit = old.credit ? { ...old.credit, modified: modifiedLabel("blur") } : undefined;
+      const file = new File([blob], `${/^ai-/i.test(old.name || "") ? "ai-" : ""}blur-bg-${sc.id}-${Date.now()}.png`, { type: blob.type || "image/png" });
+      const im = await saveImage(file, old.caption, credit);
+      await refreshImages();
+      setScenes((list) => list.map((s) => (s.id === sc.id ? { ...s, bgImageId: im.id } : s)));
+      // 再生中でなければ、その場面を表示する（再生中は進行を止めない）
+      if (!isPlayingRef.current && !playPrep) { const idx = scenes.findIndex((s) => s.id === sc.id); if (idx >= 0) previewSceneAt(idx); }
+    } catch (e) { setImgGenError(`ボカシ加工に失敗しました：${errMsg(e)}`); }
+    finally { setQuickBlurBusyId(null); }
+  };
   // [Web画像検索] スライドの人物・建物・地名などを通常の画像検索（Google・Bing）で探し、画面の撮影または貼り付けで取り込む。
   // 取り込んだら、そのまま加工（ポリゴン風／ボカシ）の画面へ進み、加工のあとはサイズ・位置の調整へ進む
   const [webOpenId, setWebOpenId] = useState(null);
@@ -1818,6 +1865,9 @@ export default function ExplainerStudio() {
       });
       r.setDurations(sceneDurs.length === scenes.length ? sceneDurs : estDurs);
       r.setNarrationDurations((sceneDurs.length === scenes.length ? sceneDurs : estDurs).map((d) => Math.max(0, d - 1.1)));
+      // 再生中に背景・画像を差し替えて描き直すときは、再生中の長さ・音声をそのまま引き継ぐ（進行・ナレーションを止めない）
+      const playing = isPlayingRef.current ? playingPrRef.current : null;
+      if (playing && playing.durs.length === scenes.length) { r.setDurations(playing.durs); r.setNarration(playing.bufs); }
       rendererRef.current = r;
       r.draw(seekPosRef.current);
       updateSceneProgress(seekPosRef.current);
@@ -1825,6 +1875,7 @@ export default function ExplainerStudio() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, scenes, format, avatarObj, backgroundImgEl, backgroundOpacity, imageEls, slideImageLabels, showSubtitles, sourcesInVideo, estDurs, fullLayout]);
 
+  const playingPrRef = useRef(null); // 再生中の長さ・音声（再生中に画面を描き直しても引き継ぐ）
   const stopLoop = () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); rafRef.current = 0; isPlayingRef.current = false; };
   // list：音声を用意する場面（省略時は表示中の形式の場面）。表示中でない形式（長尺＋ショートのセット書き出しで
   // ショートを書き出すとき等）は、画面の実測値（長さ表示・読み上げ位置）を上書きしない
@@ -1955,6 +2006,7 @@ export default function ExplainerStudio() {
     if (!r || exportingRef.current) return;
     stopLoop(); mixer().stopBGM(); mixer().stopNarration();
     r.setDurations(pr.durs); r.setNarration(pr.bufs); // 準備のあいだに画面の描き直しで作り直されていても、長さ・音声をそろえる
+    playingPrRef.current = pr;
     setIsPlaying(true); isPlayingRef.current = true;
     const elapsed0 = pos0 * pr.total;
     if (bgmUrl) { try { mixer().playBGM(bgmUrl, bgmVolume, true, elapsed0); } catch (e) { console.error(e); } }
@@ -2611,7 +2663,7 @@ export default function ExplainerStudio() {
             </label>
           </div>
         </header>
-        <DraftPanel C={C} disabled={genBusy || isExporting} minutes={targetMinutes} onOpen={openDraft} hasProject={!!project} onSaveProfile={saveProfileForDrafts} onBackup={() => backupProject(project, { theme: topic, mode })} imageSettings={{ enabled: imgAutoEnabled, share: imgShare, aiShare: imgAiShare, bgShare, style: imageStyleHint }} />
+        <DraftPanel reloadKey={draftReloadKey} C={C} disabled={genBusy || isExporting} minutes={targetMinutes} onOpen={openDraft} hasProject={!!project} onSaveProfile={saveProfileForDrafts} onBackup={() => backupProject(project, { theme: topic, mode })} imageSettings={{ enabled: imgAutoEnabled, share: imgShare, aiShare: imgAiShare, bgShare, style: imageStyleHint }} />
 
         {/* ---------- 入力 ---------- */}
         <div className="rounded-lg p-3" style={{ background: C.panel, border: `1px solid ${C.border}` }}>
@@ -2633,25 +2685,38 @@ export default function ExplainerStudio() {
               {(mode === "news" || mode === "keyword") && cand.kind === candKindOf(mode) && (cand.busy || cand.items.length > 0 || cand.error) && (
                 <div className="rounded p-2" style={{ background: C.bg, border: `1px solid ${C.borderSoft}` }}>
                   <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="text-[11px] font-semibold" style={{ color: C.textMuted }}>{cand.kind === "keyword" ? "今話題のキーワード" : "最新のニュース"}の候補{cand.items.length ? `（${cand.items.length}件${cand.items.some(isMadeCandidate) ? `・うち作成済み${cand.items.filter(isMadeCandidate).length}件` : ""}）` : ""}<span className="font-normal" style={{ color: C.textDim }}>　クリックすると、テーマに入れて参考情報の検索→台本の作成まで進めます</span></span>
+                    <span className="text-[11px] font-semibold" style={{ color: C.textMuted }}>{cand.kind === "keyword" ? "今話題のキーワード" : "最新のニュース"}の候補{cand.items.length ? `（${cand.items.length}件${cand.items.some(isMadeCandidate) ? `・うち作成済み${cand.items.filter(isMadeCandidate).length}件` : ""}）` : ""}<span className="font-normal" style={{ color: C.textDim }}>　クリックでこの画面ですぐ台本を作成／「すぐ作成（裏で）」「明日の朝に予約」で下書きとして予約</span></span>
                     {!cand.busy && <button onClick={() => setCand((c) => ({ ...c, kind: null, items: [], error: "" }))} title="候補を閉じる" style={{ background: "none", border: "none", color: C.textDim, cursor: "pointer", padding: 0 }}><X size={13} /></button>}
                   </div>
                   {cand.busy && <div className="text-[11px] py-1" style={{ color: C.textDim }}>最新の報道から候補を探しています（30秒〜1分ほどかかります）…</div>}
                   {cand.error && <div className="text-[11px] py-1" style={{ color: C.amber }}>{cand.error}</div>}
                   {candRun && <div className="text-[11px] py-1" style={{ color: C.teal }}>{candRun}</div>}
+                  {cand.msg && <div className="text-[11px] py-1" style={{ color: /できませんでした|※/.test(cand.msg) ? C.amber : C.teal }}>{cand.msg}</div>}
                   {cand.items.length > 0 && (
                     <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
                       {cand.items.map((it) => {
                         const picked = cand.picked === it.theme;
                         const made = isMadeCandidate(it);
+                        const rsv = cand.reserved?.[it.theme];
+                        const off = made || !!rsv;
+                        const small = { ...btn(), fontSize: 10, padding: "1px 6px" };
                         return (
-                          <button key={it.theme} onClick={() => pickCandidate(it)} disabled={genBusy || !!candRun || made} title={made ? "作成済みのテーマです（自動ドラフトの「作ったテーマの記録」にあります）" : undefined} className="text-left rounded px-2 py-1.5" style={{ background: made ? "transparent" : picked ? "rgba(69,196,176,0.12)" : C.panel, border: `1px ${made ? "dashed" : "solid"} ${picked && !made ? C.teal : C.borderSoft}`, cursor: made || genBusy || candRun ? "default" : "pointer", opacity: made ? 0.55 : (genBusy || candRun) && !picked ? 0.6 : 1 }}>
-                            <div className="text-[12px] font-semibold flex items-start gap-1.5" style={{ color: made ? C.textDim : C.text }}>
-                              {made && <span className="shrink-0 text-[10px] font-semibold px-1.5 rounded flex items-center gap-0.5" style={{ color: C.amber, border: `1px solid ${C.amber}`, marginTop: 1 }}><Check size={10} /> 作成済み</span>}
-                              <span>{it.theme}</span>
-                            </div>
-                            <div className="text-[10px] mt-0.5" style={{ color: C.textDim }}>{it.date ? `${Number(it.date.slice(5, 7))}/${Number(it.date.slice(8, 10))}　` : ""}{it.summary}</div>
-                          </button>
+                          <div key={it.theme} className="rounded px-2 py-1.5 flex flex-col" style={{ background: off ? "transparent" : picked ? "rgba(69,196,176,0.12)" : C.panel, border: `1px ${off ? "dashed" : "solid"} ${picked && !off ? C.teal : C.borderSoft}`, opacity: made ? 0.55 : (genBusy || candRun) && !picked ? 0.6 : 1 }}>
+                            <button onClick={() => pickCandidate(it)} disabled={genBusy || !!candRun || off} title={made ? "作成済みのテーマです（自動ドラフトの「作ったテーマの記録」にあります）" : rsv ? "予約済みのテーマです" : "クリックすると、この画面で参考情報の検索→台本の作成まで進めます"} className="text-left flex-1" style={{ background: "none", border: "none", padding: 0, cursor: off || genBusy || candRun ? "default" : "pointer" }}>
+                              <div className="text-[12px] font-semibold flex items-start gap-1.5" style={{ color: made ? C.textDim : C.text }}>
+                                {made && <span className="shrink-0 text-[10px] font-semibold px-1.5 rounded flex items-center gap-0.5" style={{ color: C.amber, border: `1px solid ${C.amber}`, marginTop: 1 }}><Check size={10} /> 作成済み</span>}
+                                {!made && rsv && <span className="shrink-0 text-[10px] font-semibold px-1.5 rounded flex items-center gap-0.5" style={{ color: C.teal, border: `1px solid ${C.teal}`, marginTop: 1 }}><Check size={10} /> {rsv === "now" ? "すぐ作成を予約済み" : "明日に予約済み"}</span>}
+                                <span>{it.theme}</span>
+                              </div>
+                              <div className="text-[10px] mt-0.5" style={{ color: C.textDim }}>{it.date ? `${Number(it.date.slice(5, 7))}/${Number(it.date.slice(8, 10))}　` : ""}{it.summary}</div>
+                            </button>
+                            {!off && (
+                              <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                                <button onClick={() => reserveCandidate(it, "now")} title="裏で（10分ごとの予約チェックで）台本と画像まで作り、「自動ドラフト」の下書きに保存します。この画面の作業はそのまま続けられます" className="rounded flex items-center gap-0.5" style={small}><Sparkles size={9} />すぐ作成（裏で）</button>
+                                <button onClick={() => reserveCandidate(it, "tomorrow")} title="明日の朝の自動生成で作ります（作成する時点の最新の状況も調べて反映します）" className="rounded flex items-center gap-0.5" style={small}><RotateCcw size={9} />明日の朝に予約</button>
+                              </div>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
@@ -3070,7 +3135,7 @@ export default function ExplainerStudio() {
                                       {imageEls[sc.bgImageId] && <span className="inline-block rounded overflow-hidden" style={{ width: 40, height: 24, border: `1px solid ${C.borderSoft}` }}><img src={imageEls[sc.bgImageId].src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /></span>}
                                       <button onClick={() => setBgFitOpenId(sc.id)} disabled={!imageEls[sc.bgImageId]} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), color: C.teal }} title="実際のスライドを重ねたプレビューで、背景の濃さ（透かし具合）・サイズ・位置を調整します"><Maximize2 size={10} />濃さ・位置を調整（{Math.round((sc.bgOpacity ?? defaultBgOpacity(fullLayout)) * 100)}%）</button>
                                       <button onClick={() => { setPolyTool("poly"); setBgPolyOpenId(sc.id); }} disabled={!images.find((im) => im.id === sc.bgImageId)} title="背景の画像を、三角形の面で塗り分けたポリゴン風の絵にします（濃さ・位置はそのまま）" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={btn()}><Sparkles size={10} />ポリゴン風に加工</button>
-                                      <button onClick={() => { setPolyTool("blur"); setBgPolyOpenId(sc.id); }} disabled={!images.find((im) => im.id === sc.bgImageId)} title="背景の画像の全体、または顔・看板などの範囲だけをぼかします（濃さ・位置はそのまま）" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={btn()}><Droplets size={10} />ボカシ加工</button>
+                                      <button onClick={() => quickBlurBg(sc)} disabled={!images.find((im) => im.id === sc.bgImageId) || quickBlurBusyId === sc.id} title={isBlurredImage(images.find((im) => im.id === sc.bgImageId)) ? "ぼかした背景の範囲・強さを、拡大画面で直します（濃さ・位置はそのまま）" : "背景の全体を強さ10でぼかします（再生は止めません）。もう一度押すと、拡大画面で範囲・強さを直せます"} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), opacity: quickBlurBusyId === sc.id ? 0.5 : 1 }}><Droplets size={10} />{quickBlurBusyId === sc.id ? "ぼかし中…" : isBlurredImage(images.find((im) => im.id === sc.bgImageId)) ? "ボカシを直す" : "ボカシ加工"}</button>
                                       <button onClick={() => { patchScene(sc.id, { bgImageId: null, bgFit: undefined, bgOpacity: undefined }); const idx = scenes.findIndex((s) => s.id === sc.id); if (idx >= 0) previewSceneAt(idx); }} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={btn()}><X size={10} />背景を外す</button>
                                     </div>
                                   )}

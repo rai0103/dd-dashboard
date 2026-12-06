@@ -10,7 +10,7 @@ const SOURCE_LABEL = { auto: "自動", reserved: "予約", sequel: "続編", man
 const MODE_LABEL = { news: "ニュース", keyword: "用語", weekly: "週次レポート", stock: "株式情報", sp500: "S&P500" };
 const fmt = (t) => (t ? new Date(t).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
 
-export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = false, onSaveProfile = null, onBackup = null, imageSettings = null }) {
+export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = false, onSaveProfile = null, onBackup = null, imageSettings = null, reloadKey = 0 }) {
   const [open, setOpen] = useState(false);
   const [sch, setSch] = useState(null);
   const [text, setText] = useState("");
@@ -42,7 +42,7 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
       setMsg("自動ドラフトの情報を読み込めませんでした（tts-serverが起動しているか確認してください）");
     }
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [reloadKey]); // reloadKey：動画作成画面の候補から予約を足したら読み直す
 
   const save = async () => {
     // 遠隔予約（「すぐ」）で付いた urgent の印は、同じテーマなら残す
