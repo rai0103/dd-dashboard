@@ -527,6 +527,9 @@ export default function ExplainerStudio() {
       await sleep(200);
       await latestRef.current.runResearch();
       setCandRun("参考URLを読み込んでいます…");
+      // 検索で見つかったURL（最大5件）が一覧に入るのを待ってから、読み込みが終わるのを待つ（最大90秒）。
+      // 以前はすぐに次へ進んでいたため、読み込み中のURLを「読み込めなかった」として外し、参考情報がGemini・Claudeの要約だけになっていた
+      await sleep(800);
       for (let i = 0; i < 90 && latestRef.current.refs.some((r) => r.kind === "url" && r.status === "pending"); i++) await sleep(1000);
       // 読み込めなかったURLは外す（台本の作成を止めないように）
       setRefs((rs) => rs.filter((r) => !(r.kind === "url" && r.status !== "ok" && !r.text)));
@@ -2454,6 +2457,7 @@ export default function ExplainerStudio() {
             // 参考情報をWebで集めて、URLの読み込みが終わるのを待つ（最大90秒）
             await report("参考情報をWebで集めています");
             await withTimeout(latestRef.current.runResearch(), 8, "参考情報の収集", () => researchAbortRef.current?.abort());
+            await sleep(800); // 見つかったURLが一覧に入るのを待つ
             await report("参考URLを読み込んでいます");
             for (let i = 0; i < 90 && latestRef.current.refs.some((r) => r.kind === "url" && r.status === "pending"); i++) await sleep(1000);
             setRefs((rs) => rs.filter((r) => !(r.kind === "url" && r.status !== "ok" && r.status !== "done" && !r.text)));
