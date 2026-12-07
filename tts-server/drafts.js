@@ -48,19 +48,39 @@ async function readHistory() {
 
 const getSchedule = async () => ({ ...DEFAULT_SCHEDULE, ...(await readJson(path.join(ROOT, 'schedule.json'), {})) });
 
-/** Windowsのタスクスケジューラに、毎日の自動実行を登録（オフなら解除）する。スリープ中でも起こして実行する */
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const normDays = (v) => { const d = Array.from(new Set((Array.isArray(v) ? v : []).map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))).sort((a, b) => a - b); return d.length ? d : [0, 1, 2, 3, 4, 5, 6]; };
+const normTime = (t, def) => (/^\d{1,2}:\d{2}$/.test(String(t || '')) ? String(t).padStart(5, '0') : def);
+const normKeywords = (list) => (Array.isArray(list) ? list : []).map((k) => ({ theme: String(k && k.theme || '').trim(), mode: k && k.mode === 'keyword' ? 'keyword' : 'news', ...(k && k.urgent ? { urgent: true } : {}), ...(k && k.note && String(k.note).trim() ? { note: String(k.note).trim().slice(0, 500) } : {}) })).filter((k) => k.theme);
+const normGenres = (list) => (Array.isArray(list) ? list : []).map(String).filter((g) => /^[a-z-]{2,30}$/.test(g)).slice(0, 10);
+
+/**
+ * Windowsのタスクスケジューラに、定期の自動実行（朝・昼など）を登録（オフなら解除）する。スリープ中でも起こして実行する。
+ * 1つ目（朝）はタスク「DDDashboard AutoDraft」、2つ目以降は「DDDashboard AutoDraft <id>」（auto-draft.mjs に --slot <id> を渡す）。
+ * 曜日を絞ったときは毎週の指定した曜日に、全部なら毎日実行する。
+ */
 function registerTask(s) {
+  const jobs = [{ name: TASK_NAME, slot: null, cfg: s }, ...(Array.isArray(s.extra) ? s.extra : []).map((x) => ({ name: `${TASK_NAME} ${x.id}`, slot: x.id, cfg: x }))];
+  return Promise.all(jobs.map((j) => registerOne(j.name, j.slot, j.cfg))).then((rs) => {
+    const bad = rs.find((r) => !r.ok);
+    return bad || { ok: true };
+  });
+}
+function registerOne(taskName, slot, c) {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') { resolve({ ok: false, error: 'Windows専用' }); return; }
     const root = path.join(__dirname, '..');
-    const script = s.enabled
+    const days = normDays(c.days);
+    const trigger = days.length === 7 ? `-Daily -At '${c.time}'` : `-Weekly -DaysOfWeek ${days.map((d) => DAY_NAMES[d]).join(',')} -At '${c.time}'`;
+    const slotArg = slot ? ` --slot ${slot}` : '';
+    const script = c.enabled
       // 黒い画面（コンソール）を出さないよう、scripts/run-hidden.vbs 経由で node を実行する
-      ? `$a = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"${root}\\scripts\\run-hidden.vbs" "${process.execPath}" "${root}\\scripts\\auto-draft.mjs"' -WorkingDirectory '${root}';` +
-        `$t = New-ScheduledTaskTrigger -Daily -At '${s.time}';` +
+      ? `$a = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"${root}\\scripts\\run-hidden.vbs" "${process.execPath}" "${root}\\scripts\\auto-draft.mjs"${slotArg}' -WorkingDirectory '${root}';` +
+        `$t = New-ScheduledTaskTrigger ${trigger};` +
         `$st = New-ScheduledTaskSettingsSet -WakeToRun -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2);` +
         `$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive;` +
-        `Register-ScheduledTask -TaskName '${TASK_NAME}' -Action $a -Trigger $t -Settings $st -Principal $p -Force | Out-Null`
-      : `Unregister-ScheduledTask -TaskName '${TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue`;
+        `Register-ScheduledTask -TaskName '${taskName}' -Action $a -Trigger $t -Settings $st -Principal $p -Force | Out-Null`
+      : `Unregister-ScheduledTask -TaskName '${taskName}' -Confirm:$false -ErrorAction SilentlyContinue`;
     execFile('powershell', ['-NoProfile', '-Command', script], { windowsHide: true }, (err, out, errOut) => resolve(err ? { ok: false, error: String(errOut || err.message).slice(0, 300) } : { ok: true }));
   });
 }
@@ -152,12 +172,13 @@ async function verifyFresh(researchWithGemini, list, now = new Date()) {
  * 各候補には報道日を付けてもらい、古い日付・日付の無い候補は除き、最後にもう一度「今の話題か」を確かめる。
  * genres（{label, hint}）を渡すと、ジャンルごとに候補を集め、[{ genre, theme, date }] も返す
  */
-async function trending(researchWithGemini, n, exclude, genres) {
+async function trending(researchWithGemini, n, exclude, genres, preferToday = false) {
   const now = new Date();
   const from = new Date(now.getTime() - FRESH_DAYS * 86400000);
   const period = `${jaDate(from)}〜${jaDate(now)}`;
   const ex = exclude.length ? `\n次の話題は過去に動画にしたので、同じ話題（言い方を変えたものも含む）は除いてください：${exclude.slice(-120).join('、')}` : '';
-  const freshRule = `今日は${jaDate(now)}です。${period}に報道された新しい出来事・発表だけにしてください。年に注意し、前年・前々年など過去の同じ時期の出来事は絶対に含めないでください。最新のWeb情報で、報道日を確認したものだけにしてください。`;
+  const freshRule = `今日は${jaDate(now)}です。${period}に報道された新しい出来事・発表だけにしてください。年に注意し、前年・前々年など過去の同じ時期の出来事は絶対に含めないでください。最新のWeb情報で、報道日を確認したものだけにしてください。` +
+    (preferToday ? `できるだけ今日（${jaDate(now)}）報道された最新のニュースを優先してください。` : '');
   const uniq = [];
   for (const g of Array.isArray(genres) ? genres : []) if (g && g.label && !uniq.some((u) => u.label === g.label)) uniq.push(g);
   let prompt;
@@ -262,10 +283,13 @@ async function handleDrafts(req, res, pathname, deps) {
       case 'schedule': {
         const s = b.schedule || {};
         const next = {
+          // 1つ目（朝）の定期の作成
+          ...(s.name ? { name: String(s.name).slice(0, 10) } : {}),
           enabled: !!s.enabled,
           count: Math.max(1, Math.min(10, Math.round(Number(s.count) || 3))),
-          time: /^\d{1,2}:\d{2}$/.test(String(s.time || '')) ? String(s.time).padStart(5, '0') : DEFAULT_SCHEDULE.time,
-          keywords: (Array.isArray(s.keywords) ? s.keywords : []).map((k) => ({ theme: String(k && k.theme || '').trim(), mode: k && k.mode === 'keyword' ? 'keyword' : 'news', ...(k && k.urgent ? { urgent: true } : {}), ...(k && k.note && String(k.note).trim() ? { note: String(k.note).trim().slice(0, 500) } : {}) })).filter((k) => k.theme),
+          time: normTime(s.time, DEFAULT_SCHEDULE.time),
+          days: normDays(s.days),
+          keywords: normKeywords(s.keywords),
           minutes: Number(s.minutes) || undefined,
           // 画像の自動挿入（スライドの割合・AI生成の割合・画風）。夜間の生成はこの設定を使う
           ...(s.images && typeof s.images === 'object' ? { images: {
@@ -277,7 +301,18 @@ async function handleDrafts(req, res, pathname, deps) {
             style: String(s.images.style || '').slice(0, 300),
           } } : {}),
           // 自動で選ぶテーマのジャンル（空＝全ジャンルからシャッフル）
-          genres: (Array.isArray(s.genres) ? s.genres : []).map(String).filter((g) => /^[a-z-]{2,30}$/.test(g)).slice(0, 10),
+          genres: normGenres(s.genres),
+          // 2つ目以降（昼など）の定期の作成
+          ...(Array.isArray(s.extra) ? { extra: s.extra.slice(0, 3).map((x, i) => ({
+            id: /^[a-z0-9-]{1,20}$/.test(String(x && x.id || '')) ? String(x.id) : `slot${i + 2}`,
+            name: String(x && x.name || '').slice(0, 10) || `${i + 2}つ目`,
+            enabled: !!(x && x.enabled),
+            count: Math.max(1, Math.min(10, Math.round(Number(x && x.count) || 1))),
+            time: normTime(x && x.time, '12:30'),
+            days: normDays(x && x.days),
+            keywords: normKeywords(x && x.keywords),
+            genres: normGenres(x && x.genres),
+          })) } : {}),
         };
         await writeJson(path.join(ROOT, 'schedule.json'), next);
         const reg = b.register === false ? { ok: true } : await registerTask(next);
@@ -342,7 +377,7 @@ async function handleDrafts(req, res, pathname, deps) {
         return true;
       }
       case 'trending': {
-        const out = await trending(deps.researchWithGemini, Math.max(1, Number(b.count) || 3), Array.isArray(b.exclude) ? b.exclude.map(String) : [], Array.isArray(b.genres) ? b.genres : null);
+        const out = await trending(deps.researchWithGemini, Math.max(1, Number(b.count) || 3), Array.isArray(b.exclude) ? b.exclude.map(String) : [], Array.isArray(b.genres) ? b.genres : null, !!b.preferToday);
         send(res, 200, out);
         return true;
       }

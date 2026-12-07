@@ -3,7 +3,7 @@ import { getTtsBaseUrl } from '../videoAudioMixer';
 import { listImages, putImage } from './imageStore';
 
 export interface DraftKeyword { theme: string; mode: 'news' | 'keyword'; urgent?: boolean; note?: string }
-export interface DraftSchedule { enabled: boolean; count: number; time: string; keywords: DraftKeyword[]; minutes?: number; /** 自動で選ぶテーマのジャンル（autoDraftTheme.ts の THEME_GENRES の key。空＝全ジャンルからシャッフル） */ genres?: string[] }
+export interface DraftSchedule { enabled: boolean; count: number; time: string; keywords: DraftKeyword[]; minutes?: number; /** 作る曜日（0＝日〜6＝土。無ければ毎日） */ days?: number[]; name?: string; /** 2つ目以降の定期の作成（昼など。lib/explainer/draftSlots.ts） */ extra?: { id: string; name: string; enabled: boolean; time: string; days: number[]; count: number; genres: string[]; keywords: DraftKeyword[] }[]; /** 自動で選ぶテーマのジャンル（autoDraftTheme.ts の THEME_GENRES の key。空＝全ジャンルからシャッフル） */ genres?: string[] }
 export interface DraftMeta { id: string; theme: string; mode: string; title: string; scenes: number; createdAt: number; source: 'reserved' | 'auto' | 'sequel' | 'backup' | string; /** 取り込み済み（drafts/imported）のフォルダ名と、取り込んだ時刻 */ dir?: string; importedAt?: number; images?: { id: string; name: string; caption?: string; credit?: unknown; createdAt: number; type: string }[] }
 export interface DraftStatus { state: 'idle' | 'running' | 'done' | 'error'; startedAt?: number; finishedAt?: number; message?: string; step?: string; stepAt?: number; run?: string; results?: { theme: string; ok: boolean; error?: string }[] }
 
@@ -31,8 +31,8 @@ export const deleteHistory = (id: string) => post({ action: 'historyDelete', id 
 export { isSimilarTheme } from './autoDraftTheme';
 export { THEME_GENRES, pickGenres, genreLabel } from './autoDraftTheme';
 /** 話題のニュースからテーマ候補を集める。genres（{label, hint}）を渡すとジャンルごとの候補（items）も返る */
-export const trendingThemes = (count: number, exclude: string[], genres?: { label: string; hint: string }[]): Promise<{ themes: string[]; items?: { genre: string; theme: string }[] }> =>
-  post({ action: 'trending', count, exclude, ...(genres && genres.length ? { genres } : {}) });
+export const trendingThemes = (count: number, exclude: string[], genres?: { label: string; hint: string }[], preferToday = false): Promise<{ themes: string[]; items?: { genre: string; theme: string }[] }> =>
+  post({ action: 'trending', count, exclude, ...(genres && genres.length ? { genres } : {}), ...(preferToday ? { preferToday: true } : {}) });
 
 /** 動画作成画面の「ニュースを探す／キーワードを探す」の候補（報道日・テーマ・なぜ今話題かのひとこと） */
 export interface ThemeCandidate { date: string; theme: string; summary: string }

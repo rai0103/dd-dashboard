@@ -1,9 +1,24 @@
 "use client";
-// 自動ドラフト：毎朝の自動生成の設定（本数・時刻・予約テーマ）と、できたドラフトの取り込み
+// 自動ドラフト：定期の自動生成（朝・昼など。時刻・曜日・本数・ジャンル・予約テーマ）の設定と、できたドラフトの取り込み
 import { useEffect, useState } from "react";
 import { THEME_GENRES } from "@/lib/explainer/autoDraftTheme";
 import { getDraftState, importDraft, reopenImported, saveDraftSchedule, setHistorySequel, addDraftHistory, deleteHistory } from "@/lib/explainer/autoDraft";
 import { canPickFolder, scanExportedVideos } from "@/lib/explainer/exportBundle";
+import { slotsOf, scheduleFromSlots, DAY_LABELS, daysLabel, normDays } from "@/lib/explainer/draftSlots";
+
+// 予約テーマの一覧 ⇔ テキスト（1行に1つ。「用語：NISA」「テーマ ｜ 扱ってほしい点」）
+const keywordsToText = (list) => (list || []).map((k) => `${k.mode === "keyword" ? `用語：${k.theme}` : k.theme}${k.note ? ` ｜ ${k.note}` : ""}`).join("\n");
+const textToKeywords = (text, prev) => {
+  // 遠隔予約（「すぐ」）で付いた urgent の印は、同じテーマなら残す
+  const urgentThemes = new Set((prev || []).filter((k) => k.urgent).map((k) => k.theme));
+  return String(text || "").split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
+    const [l, ...rest] = line.split(/\s*[|｜]\s*/);
+    const note = rest.join(" ").trim();
+    const m = l.match(/^(用語|キーワード)[:：]\s*(.+)$/);
+    const k = { ...(m ? { theme: m[2].trim(), mode: "keyword" } : { theme: l.trim(), mode: "news" }), ...(note ? { note } : {}) };
+    return urgentThemes.has(k.theme) ? { ...k, urgent: true } : k;
+  }).filter((k) => k.theme);
+};
 
 const ymd = (t) => (t ? new Date(t).toLocaleDateString("ja-JP", { year: "numeric", month: "numeric", day: "numeric" }) : "—");
 const SOURCE_LABEL = { auto: "自動", reserved: "予約", sequel: "続編", manual: "手動", past: "書き出し済み", entry: "手入力", backup: "控え" };
@@ -12,8 +27,10 @@ const fmt = (t) => (t ? new Date(t).toLocaleString("ja-JP", { month: "numeric", 
 
 export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = false, onSaveProfile = null, onBackup = null, imageSettings = null, reloadKey = 0 }) {
   const [open, setOpen] = useState(false);
-  const [sch, setSch] = useState(null);
-  const [text, setText] = useState("");
+  const [sch, setSch] = useState(null); // 読み込んだときの予約（保存のとき、ほかの場所で変わった予約と比べる）
+  const [slots, setSlots] = useState([]); // 定期の作成（1つ目＝朝、2つ目＝昼）
+  const [texts, setTexts] = useState({}); // 定期の作成ごとの予約テーマ（テキスト）
+  const [recentOpen, setRecentOpen] = useState(false);
   const [status, setStatus] = useState(null);
   const [drafts, setDrafts] = useState([]);
   const [recent, setRecent] = useState([]);
@@ -30,7 +47,9 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
     try {
       const st = await getDraftState();
       setSch(st.schedule);
-      setText(st.schedule.keywords.map((k) => `${k.mode === "keyword" ? `用語：${k.theme}` : k.theme}${k.note ? ` ｜ ${k.note}` : ""}`).join("\n"));
+      const sl = slotsOf(st.schedule);
+      setSlots(sl);
+      setTexts(Object.fromEntries(sl.map((x) => [x.id, keywordsToText(x.keywords)])));
       setStatus(st.status);
       setDrafts(st.drafts || []);
       setRecent(Array.isArray(st.importedDrafts) ? st.importedDrafts : []);
@@ -44,37 +63,37 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
   };
   useEffect(() => { load(); }, [reloadKey]); // reloadKey：動画作成画面の候補から予約を足したら読み直す
 
+  const patchSlot = (id, patch) => setSlots((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)));
   const save = async () => {
-    // 遠隔予約（「すぐ」）で付いた urgent の印は、同じテーマなら残す
-    const urgentThemes = new Set((sch.keywords || []).filter((k) => k.urgent).map((k) => k.theme));
-    // 「テーマ ｜ 説明」と書くと、説明は台本作成の追加の指示として渡す（テーマ欄は短い見出しのままにする）
-    const keywords = text.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
-      const [l, ...rest] = line.split(/\s*[|｜]\s*/);
-      const note = rest.join(" ").trim();
-      const m = l.match(/^(用語|キーワード)[:：]\s*(.+)$/);
-      const k = { ...(m ? { theme: m[2].trim(), mode: "keyword" } : { theme: l.trim(), mode: "news" }), ...(note ? { note } : {}) };
-      return urgentThemes.has(k.theme) ? { ...k, urgent: true } : k;
-    }).filter((k) => k.theme);
-    // この画面を開いたあとに、ほかの場所（遠隔予約・別のタブ）で追加された予約は消さずに残す
-    // （開いたままの古い一覧で保存して、あとから追加された予約が消えたことがあったため）
+    const loaded = slotsOf(sch);
+    let cur = null;
+    try { cur = await getDraftState(); } catch (e) { /* 読めなければ画面の一覧のまま保存する */ }
+    const curSlots = cur ? slotsOf(cur.schedule) : null;
     let kept = 0;
-    try {
-      const cur = await getDraftState();
-      const seenAtLoad = new Set((sch.keywords || []).map((k) => k.theme));
-      const onServer = new Set((cur.schedule?.keywords || []).map((k) => k.theme));
-      // 開いたあとに自動生成で作り終えた（予約から外れた）テーマは、古い一覧から戻さない
-      for (let i = keywords.length - 1; i >= 0; i--) if (seenAtLoad.has(keywords[i].theme) && !onServer.has(keywords[i].theme)) keywords.splice(i, 1);
-      for (const k of cur.schedule?.keywords || []) {
-        if (!k?.theme || seenAtLoad.has(k.theme) || keywords.some((x) => x.theme === k.theme)) continue;
-        keywords.push(k); kept++;
+    const next = slots.map((x) => {
+      const before = loaded.find((y) => y.id === x.id)?.keywords || [];
+      const keywords = textToKeywords(texts[x.id], before);
+      // この画面を開いたあとに、ほかの場所（遠隔予約・候補からの予約・別のタブ）で追加された予約は消さずに残し、
+      // 自動生成で作り終えた（予約から外れた）テーマは古い一覧から戻さない
+      const onServerList = curSlots?.find((y) => y.id === x.id)?.keywords;
+      if (onServerList) {
+        const seenAtLoad = new Set(before.map((k) => k.theme));
+        const onServer = new Set(onServerList.map((k) => k.theme));
+        for (let i = keywords.length - 1; i >= 0; i--) if (seenAtLoad.has(keywords[i].theme) && !onServer.has(keywords[i].theme)) keywords.splice(i, 1);
+        for (const k of onServerList) {
+          if (!k?.theme || seenAtLoad.has(k.theme) || keywords.some((y) => y.theme === k.theme)) continue;
+          keywords.push(k); kept++;
+        }
       }
-    } catch (e) { /* 読めなければ画面の一覧のまま保存する */ }
+      return { ...x, days: normDays(x.days), keywords };
+    });
     try {
       // 自動生成のChromeは普段のブラウザと設定が別なので、今の設定（声・画像の割合など）も一緒に渡しておく
       if (onSaveProfile) await onSaveProfile().catch(() => {});
       // 画像の自動挿入の設定は、予約そのものにも保存する（設定の控えに頼らず、確実に夜間の生成で使う）
-      const r = await saveDraftSchedule({ ...sch, keywords, minutes, ...(imageSettings ? { images: imageSettings } : {}) });
-      setMsg(r?.task && r.task.ok === false ? `保存しました（タスクの登録に失敗：${r.task.error}）` : `保存しました${sch.enabled ? `（毎日${sch.time}に自動で作ります）` : "（自動生成はオフ）"}${kept ? `。ほかの場所で追加された予約${kept}件も残しました` : ""}`);
+      const r = await saveDraftSchedule(scheduleFromSlots({ ...sch, minutes, ...(imageSettings ? { images: imageSettings } : {}) }, next));
+      const summary = next.map((x) => `${x.name}：${x.enabled ? `${daysLabel(x.days)} ${x.time}に${x.count}本` : "オフ"}`).join("／");
+      setMsg(r?.task && r.task.ok === false ? `保存しました（タスクの登録に失敗：${r.task.error}）` : `保存しました（${summary}）${kept ? `。ほかの場所で追加された予約${kept}件も残しました` : ""}`);
       load();
     } catch (e) {
       setMsg(`保存できませんでした：${e.message}`);
@@ -157,7 +176,7 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
     <section className="px-3 py-2 flex flex-col gap-2" style={box}>
       <div className="flex items-center gap-2 flex-wrap">
         <button onClick={() => setOpen((v) => !v)} className="text-sm font-bold" style={{ color: C.teal, background: "transparent", border: "none", cursor: "pointer" }}>{open ? "▾" : "▸"} 自動ドラフト</button>
-        <span className="text-[11px]" style={{ color: C.textMuted }}>毎朝、台本と画像まで作って保存</span>
+        <span className="text-[11px]" style={{ color: C.textMuted }}>決まった時刻（朝・昼）に、台本と画像まで作って保存</span>
         {drafts.length > 0 && <span className="text-[11px] px-2 rounded" style={{ background: C.amber + "33", color: C.amber }}>できているドラフト {drafts.length}件</span>}
         {status && status.state !== "idle" && (
           <span className="text-[11px] ml-auto" style={{ color: status.state === "error" || ng ? C.amber : C.textMuted }}>
@@ -185,7 +204,7 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
           {recent.length > 0 && (
             <div className="flex flex-col gap-1 pt-1" style={{ borderTop: `1px solid ${C.borderSoft ?? "#334155"}` }}>
               <div className="text-[11px] font-bold" style={{ color: C.teal }}>最近開いた台本（もう一度開く）</div>
-              {recent.map((d) => (
+              {(recentOpen ? recent : recent.slice(0, 1)).map((d) => (
                 <div key={d.dir} className="flex items-center gap-2 text-xs">
                   <div className="flex-1 min-w-0">
                     <div className="truncate">{d.title}</div>
@@ -194,29 +213,48 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
                   <button onClick={() => openDraft(d, true)} disabled={disabled || busy} className="text-[11px] px-2 py-1 rounded" style={{ ...btn, opacity: disabled || busy ? 0.5 : 1 }}>もう一度開く</button>
                 </div>
               ))}
+              {recent.length > 1 && (
+                <button onClick={() => setRecentOpen((v) => !v)} className="text-[11px] text-left" style={{ color: C.textMuted, background: "transparent", border: "none", cursor: "pointer", padding: 0 }}>
+                  {recentOpen ? "▾ それ以前の台本をたたむ" : `▸ それ以前の台本（${recent.length - 1}件）を表示`}
+                </button>
+              )}
             </div>
           )}
           {sch && (
             <div className="flex flex-col gap-2 pt-1" style={{ borderTop: `1px solid ${C.borderSoft ?? "#334155"}` }}>
-              <div className="flex items-center gap-3 text-xs flex-wrap">
-                <label className="flex items-center gap-1"><input type="checkbox" checked={sch.enabled} onChange={(e) => setSch({ ...sch, enabled: e.target.checked })} /> 毎朝自動で作る</label>
-                <label className="flex items-center gap-1">本数 <input type="number" min={1} max={10} value={sch.count} onChange={(e) => setSch({ ...sch, count: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })} className="w-14 px-1 py-0.5 text-xs" style={field} /></label>
-                <label className="flex items-center gap-1">開始時刻 <input type="time" value={sch.time} onChange={(e) => setSch({ ...sch, time: e.target.value })} className="px-1 py-0.5 text-xs" style={field} /></label>
-              </div>
-              <div className="flex items-center gap-x-3 gap-y-1 text-xs flex-wrap">
-                <span className="text-[11px]" style={{ color: C.textMuted }}>自動で選ぶジャンル</span>
-                {THEME_GENRES.map((g) => {
-                  const on = (sch.genres || []).includes(g.key);
-                  return (
-                    <label key={g.key} className="flex items-center gap-1" title={g.hint}>
-                      <input type="checkbox" checked={on} onChange={(e) => setSch({ ...sch, genres: e.target.checked ? [...(sch.genres || []), g.key] : (sch.genres || []).filter((k) => k !== g.key) })} />{g.label}
-                    </label>
-                  );
-                })}
-                <span className="text-[10px]" style={{ color: C.textDim ?? C.textMuted }}>{(sch.genres || []).length ? "選んだジャンルから1本ずつ、順番をシャッフルして選びます" : "未選択＝全ジャンルからシャッフルで選びます"}（予約テーマ・続編が先。変えたら「予約を保存」）</span>
-              </div>
-              <div className="text-[11px]" style={{ color: C.textMuted }}>予約テーマ（1行に1つ。先に使います。用語解説にしたいときは「用語：NISA」のように書きます。扱ってほしい点は「 ｜ 」の後ろに書けます）。足りない分は、前日の話題のニュースから自動で選びます。</div>
-              <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} className="px-2 py-1 text-xs" style={field} placeholder={"例：日銀の金融政策決定会合\n用語：インフレ ｜ 物価と金利の関係を中心に"} />
+              {slots.map((x, si) => (
+                <div key={x.id} className="flex flex-col gap-1.5 p-2 rounded" style={{ border: `1px solid ${C.borderSoft ?? "#334155"}`, opacity: x.enabled ? 1 : 0.75 }}>
+                  <div className="flex items-center gap-3 text-xs flex-wrap">
+                    <label className="flex items-center gap-1 font-bold" style={{ color: x.enabled ? C.teal : C.textMuted }}><input type="checkbox" checked={x.enabled} onChange={(e) => patchSlot(x.id, { enabled: e.target.checked })} /> {si === 0 ? "①" : "②"} {x.name}の自動生成</label>
+                    <label className="flex items-center gap-1">開始時刻 <input type="time" value={x.time} onChange={(e) => patchSlot(x.id, { time: e.target.value })} className="px-1 py-0.5 text-xs" style={field} /></label>
+                    <label className="flex items-center gap-1">本数 <input type="number" min={1} max={10} value={x.count} onChange={(e) => patchSlot(x.id, { count: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })} className="w-14 px-1 py-0.5 text-xs" style={field} /></label>
+                    <span className="flex items-center gap-1.5 flex-wrap">曜日
+                      {DAY_LABELS.map((dl, di) => (
+                        <label key={di} className="flex items-center gap-0.5" style={{ color: di === 0 ? "#e57373" : di === 6 ? "#64b5f6" : undefined }}>
+                          <input type="checkbox" checked={normDays(x.days).includes(di) && (x.days || []).length > 0} onChange={(e) => { const cur = (x.days || []).length ? x.days : []; patchSlot(x.id, { days: e.target.checked ? [...cur, di].sort() : cur.filter((v) => v !== di) }); }} />{dl}
+                        </label>
+                      ))}
+                      <button onClick={() => patchSlot(x.id, { days: [0, 1, 2, 3, 4, 5, 6] })} className="text-[10px] px-1.5 rounded" style={btn}>毎日</button>
+                      <button onClick={() => patchSlot(x.id, { days: [1, 2, 3, 4, 5] })} className="text-[10px] px-1.5 rounded" style={btn}>平日</button>
+                      <span className="text-[10px]" style={{ color: C.textDim ?? C.textMuted }}>（{(x.days || []).length ? daysLabel(x.days) : "未選択＝毎日"}）</span>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-x-3 gap-y-1 text-xs flex-wrap">
+                    <span className="text-[11px]" style={{ color: C.textMuted }}>テーマ（ジャンル）</span>
+                    {THEME_GENRES.map((g) => {
+                      const on = (x.genres || []).includes(g.key);
+                      return (
+                        <label key={g.key} className="flex items-center gap-1" title={g.hint}>
+                          <input type="checkbox" checked={on} onChange={(e) => patchSlot(x.id, { genres: e.target.checked ? [...(x.genres || []), g.key] : (x.genres || []).filter((k) => k !== g.key) })} />{g.label}
+                        </label>
+                      );
+                    })}
+                    <span className="text-[10px]" style={{ color: C.textDim ?? C.textMuted }}>{(x.genres || []).length ? "選んだジャンルから1本ずつ、順番をシャッフルして選びます" : "未選択＝全ジャンルからシャッフルで選びます"}（予約テーマ・続編が先）</span>
+                  </div>
+                  <div className="text-[11px]" style={{ color: C.textMuted }}>予約テーマ（キーワード。1行に1つ。先に使います。用語解説は「用語：NISA」、扱ってほしい点は「 ｜ 」の後ろに）。足りない分は、{si === 0 ? "直近の話題のニュース" : "その日に報道された最新のニュースを優先して"}自動で選びます。{si === 0 ? "「すぐ作成」「明日の朝に予約」の予約もここに入ります。" : ""}</div>
+                  <textarea value={texts[x.id] ?? ""} onChange={(e) => setTexts((t) => ({ ...t, [x.id]: e.target.value }))} rows={2} className="px-2 py-1 text-xs" style={field} placeholder={si === 0 ? "例：日銀の金融政策決定会合\n用語：インフレ ｜ 物価と金利の関係を中心に" : "例：今日の東京株式市場の動き"} />
+                </div>
+              ))}
               <div className="flex items-center gap-2">
                 <button onClick={save} disabled={busy} className="text-[11px] px-3 py-1 rounded" style={btn}>予約を保存</button>
                 <span className="text-[10px]" style={{ color: C.textMuted }}>

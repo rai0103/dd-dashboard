@@ -10,6 +10,7 @@ import { fixHaForTts } from "@/lib/explainer/kanaFix";
 import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, readingEditContext, BUILTIN_READINGS, getReadingDict } from "@/lib/explainer/readingDict";
 import { findAcronyms, spelledVariants, lookupAcronymReadings } from "@/lib/explainer/acronyms";
 import { exportFolderName } from "@/lib/explainer/videoShortName";
+import { slotSettings, removeKeywordFromSlot, prefersToday } from "@/lib/explainer/draftSlots";
 import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
 import LowPolyModal from "@/components/LowPolyModal";
@@ -2480,7 +2481,10 @@ export default function ExplainerStudio() {
         const st = await getDraftState();
         if (starts > 0 && st.status?.run === run && st.status.state === "running") status = { ...st.status, results: st.status.results || [], resumed: starts };
         await saveDraftStatus(status);
-        const sch = st.schedule;
+        // 定期の作成（朝・昼など）：URLの slot の設定（本数・ジャンル・予約テーマ）で作る。「すぐ」は1つ目（朝）の予約テーマから
+        const slotId = qs.get("urgent") === "1" ? "main" : (qs.get("slot") || "main");
+        const slotCfg = slotSettings(st.schedule, slotId);
+        const sch = { ...st.schedule, ...slotCfg };
         const urgentOnly = qs.get("urgent") === "1"; // 「すぐ」の予約だけを作る（話題のニュースからの自動選択はしない）
         if (!urgentOnly && (!sch.enabled || sch.count < 1)) { await saveDraftStatus({ ...status, state: "done", finishedAt: Date.now(), message: "自動生成はオフです" }); return; }
         if (sch.minutes) setTargetMinutes(Math.min(8, Math.max(3, sch.minutes)));
@@ -2529,7 +2533,7 @@ export default function ExplainerStudio() {
             // 通信が切れたときは、少し待って3回まで取り直す
             let got = null;
             for (let a = 0; ; a++) {
-              try { got = await trendingThemes(want - queue.length + 3, past, slots.map((g) => ({ label: g.label, hint: g.hint }))); break; } catch (e) {
+              try { got = await trendingThemes(want - queue.length + 3, past, slots.map((g) => ({ label: g.label, hint: g.hint })), prefersToday(slotCfg)); break; } catch (e) {
                 if (leaving || !isNetErr(e) || a >= 2) throw e;
                 await sleep(8000);
               }
@@ -2585,7 +2589,7 @@ export default function ExplainerStudio() {
             if (q.flagId) for (const h of history.filter((x) => x.theme === q.series && x.sequel)) await setHistorySequel(h.id, false).catch(() => {});
             if (q.source === "reserved") {
               const cur = await getDraftState();
-              await saveDraftSchedule({ ...cur.schedule, keywords: cur.schedule.keywords.filter((k) => k.theme !== q.theme) }, false);
+              await saveDraftSchedule(removeKeywordFromSlot(cur.schedule, slotId, q.theme), false);
             }
             status.results.push({ theme: q.theme, ok: true, ...(q.genre ? { genre: q.genre } : {}) });
           } catch (e) {
@@ -2594,7 +2598,7 @@ export default function ExplainerStudio() {
             // 「すぐ」の予約は失敗しても外す（10分ごとに作り直し続けないように）
             if (q.urgent) {
               const cur = await getDraftState().catch(() => null);
-              if (cur) await saveDraftSchedule({ ...cur.schedule, keywords: cur.schedule.keywords.filter((k) => k.theme !== q.theme) }, false).catch(() => {});
+              if (cur) await saveDraftSchedule(removeKeywordFromSlot(cur.schedule, slotId, q.theme), false).catch(() => {});
             }
           }
           await saveDraftStatus(status).catch(() => {});

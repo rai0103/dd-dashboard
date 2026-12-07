@@ -4,7 +4,7 @@
 //  2) 自動ドラフト専用のChromeプロファイルで /explainer/?autodraft=1&run=<id> を開く
 //     → 画面が、予約テーマ／前日の話題のニュースで、リサーチ→台本→画像まで作り、drafts/pending に保存する
 //  3) 完了（/api/drafts の status）を待って、ブラウザと自分で起動したサーバーを閉じる
-// 使い方：node scripts/auto-draft.mjs
+// 使い方：node scripts/auto-draft.mjs [--slot <id>]（--slot：2つ目以降の定期の作成（昼など）。無ければ1つ目（朝）） [--urgent]
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +19,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pad = (n) => String(n).padStart(2, '0');
 const d = new Date();
 const run = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+const slotArgAt = process.argv.indexOf('--slot');
+const slotId = slotArgAt >= 0 ? String(process.argv[slotArgAt + 1] || '') : '';
 const TTS_PORT = Number(process.env.TTS_PORT) || 4100;
 const TTS = `http://localhost:${TTS_PORT}`;
 const spawned = [];
@@ -26,7 +28,7 @@ const killSpawned = () => { for (const p of spawned) { try { if (process.platfor
 
 let ctx = null;
 try {
-  log(`自動ドラフト生成を開始します（run=${run}）`);
+  log(`自動ドラフト生成を開始します（run=${run}${slotId ? `・${slotId}` : ''}）`);
   const ttsUp = async () => { try { return (await fetch(`${TTS}/health`, { signal: AbortSignal.timeout(3000) })).ok; } catch { return false; } };
   if (!(await ttsUp())) {
     log('tts-serverを起動します');
@@ -36,8 +38,14 @@ try {
     if (!ok) throw new Error('tts-serverを起動できませんでした');
   }
   let st0 = await (await fetch(`${TTS}/api/drafts`)).json();
-  if (!st0.schedule?.enabled && !process.argv.includes('--urgent')) { log('自動生成はオフのため終了します'); throw null; }
   const urgentMode = process.argv.includes('--urgent');
+  // 定期の作成（1つ目＝朝はいちばん上の設定、2つ目以降は extra）。オフ・今日は作らない曜日なら終了する
+  const slot = slotId ? (st0.schedule?.extra || []).find((x) => x.id === slotId) : st0.schedule;
+  if (!urgentMode) {
+    if (!slot) { log(`定期の作成（${slotId}）の設定が見つからないため終了します`); throw null; }
+    if (!slot.enabled) { log(`自動生成（${slot.name || slotId || '朝'}）はオフのため終了します`); throw null; }
+    if (Array.isArray(slot.days) && slot.days.length && !slot.days.includes(new Date().getDay())) { log(`今日は${slot.name || slotId || '朝'}の自動生成をしない曜日のため終了します`); throw null; }
+  }
   if (urgentMode && !(st0.schedule?.keywords || []).some((k) => k.urgent)) { log('「すぐ」の予約が無いため終了します'); throw null; }
   // 別の実行が動いている間は、同じChromeプロファイルを同時に開けない。2時間以上「実行中」のままなら、前回が途中で止まったとみなす。
   //  ・「すぐ」の実行：すぐ終了する（予約は残るので、10分ごとの予約チェックで次に起動される）
@@ -99,7 +107,7 @@ try {
   });
   page.on('crash', () => log('画面（タブ）がクラッシュしました'));
   page.on('framenavigated', (f) => { if (f === page.mainFrame()) log(`画面を読み込みました：${f.url().replace(/^https?:\/\/[^/]+/, '')}`); });
-  await page.goto(`${origin}/explainer/?autodraft=1&run=${run}${urgentMode ? '&urgent=1' : ''}`, { waitUntil: 'domcontentloaded', timeout: 180000 }).catch(() => {});
+  await page.goto(`${origin}/explainer/?autodraft=1&run=${run}${urgentMode ? '&urgent=1' : ''}${slotId && !urgentMode ? `&slot=${encodeURIComponent(slotId)}` : ''}`, { waitUntil: 'domcontentloaded', timeout: 180000 }).catch(() => {});
 
   const started = Date.now();
   let lastChange = Date.now(), lastSig = '', lastStep = '', seen = false;
