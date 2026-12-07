@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fixHaForTts } from "@/lib/explainer/kanaFix";
 import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, readingEditContext, BUILTIN_READINGS, getReadingDict } from "@/lib/explainer/readingDict";
 import { findAcronyms, spelledVariants, lookupAcronymReadings } from "@/lib/explainer/acronyms";
+import { exportFolderName } from "@/lib/explainer/videoShortName";
 import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
 import LowPolyModal from "@/components/LowPolyModal";
@@ -2118,7 +2119,9 @@ export default function ExplainerStudio() {
     const kicker = (project.kicker || "").trim();
     const title = !isShort && kicker ? `【${kicker}】${rawTitle}` : rawTitle;
     return {
-      folder: isShort ? `${thumb}_ショート` : thumb,
+      // フォルダ：長尺＝full_略称、ショート＝short_略称（略称は長尺のタイトルから作り、長尺とショートで同じにする。
+      // アップロード前の動画が複数あっても混ざらないように）
+      folder: safeFileName(exportFolderName(isShort, y.title || project.videoTitle, thumb)),
       video: safeFileName(title, thumb),
       thumb: isShort ? `${thumb}_ショート` : thumb,
       title,
