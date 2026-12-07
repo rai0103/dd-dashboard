@@ -317,6 +317,40 @@ export const countRsiBreaks = (cum: number[], from: number, to: number): number 
 /** 30割れの回数の区分（3回目以上はまとめる） */
 export const RSI_BREAKS_CAP = 3;
 export const rsiBreaksLabel = (n: number): string => (n <= 0 ? "RSI30割れなし" : n >= RSI_BREAKS_CAP ? `RSI30割れ${RSI_BREAKS_CAP}回目以上` : `RSI30割れ${n}回目`);
+/* RSI70超え：下落局面の途中（底値をつけたあと）で、RSIが70を超えた最初の日。そのあと、ATHに戻る前に底値を割ったか */
+export const RSI_OVERBOUGHT = 70;
+/** RSI70超えの時点の戻し率の区分 */
+export const RSI70_RECOVERY_BANDS = [
+  { key: "lt30", label: "30%未満", min: -Infinity, max: 0.3 },
+  { key: "30-50", label: "30〜50%", min: 0.3, max: 0.5 },
+  { key: "50-70", label: "50〜70%", min: 0.5, max: 0.7 },
+  { key: "ge70", label: "70%以上", min: 0.7, max: Infinity },
+];
+export const rsi70RecoveryBandOf = (r: number) => RSI70_RECOVERY_BANDS.find((b) => r >= b.min && r < b.max) ?? RSI70_RECOVERY_BANDS[RSI70_RECOVERY_BANDS.length - 1];
+/**
+ * 解消済みの各局面で、そこまでの最安値をつけたあとRSIが70を超えた最初の日を1サンプルとして採る（その時点のMDDが mddUpper 以下＝同じかより深い局面のみ）。
+ * held＝その後ATHに戻るまで最安値を割らなかった／割った（底割れ）。recovery＝その時点の戻し率
+ */
+export function collectRsi70Samples(prices: number[], rsi: (number | null)[], episodes: Episode[], mddUpper: number): HoldSample[] {
+  const out: HoldSample[] = [];
+  for (const e of episodes) {
+    if (e.resolve_idx === null) continue;
+    const athP = prices[e.pre_ath_idx], end = e.resolve_idx;
+    let low = e.start_idx;
+    for (let k = e.start_idx; k < end; k++) {
+      if (prices[k] < prices[low]) low = k;
+      const r = rsi[k], rp = k > 0 ? rsi[k - 1] : null;
+      if (k <= low || r == null || r < RSI_OVERBOUGHT || (rp != null && rp >= RSI_OVERBOUGHT)) continue;
+      const mdd = (prices[low] / athP - 1) * 100;
+      if (mdd > mddUpper) continue;
+      let brk = -1;
+      for (let j = k + 1; j < end; j++) if (prices[j] < prices[low]) { brk = j; break; }
+      out.push({ pre_ath_idx: e.pre_ath_idx, trough_idx: low, sample_idx: k, resolve_idx: end, mdd, held: brk === -1, days_to_ath: brk === -1 ? end - k : null, days_to_break: brk === -1 ? null : brk - k, final_mdd: e.min_dd, recovery: (prices[k] - prices[low]) / (athP - prices[low]) });
+      break;
+    }
+  }
+  return out;
+}
 export const rsiBandOf = (v: number | null | undefined): RsiBand | null => (v == null || !Number.isFinite(v) ? null : RSI_BANDS.find((b) => v > b.min && v <= b.max) ?? null);
 
 export type HoldCondition = {
@@ -332,6 +366,7 @@ export type HoldSample = {
   held: boolean; // true=その底値を割らずにATH更新 / false=底値を割って更に下落
   days_to_ath: number | null; days_to_break: number | null; // サンプル日からの営業日数
   final_mdd: number; // その局面の最終MDD
+  recovery?: number; // サンプル時点の戻し率（底値から直前ATHまでの下落幅のうち戻した割合。0〜1）
 };
 
 // 解消済みの各局面を日次で走査し、「その時点のMDDが条件レンジ内」かつ「底値から minRecovery 以上戻している」かつ
@@ -358,7 +393,7 @@ export function collectHoldSamples(prices: number[], cond: HoldCondition, episod
       lastUsed = tr;
       let brk = -1;
       for (let j = k + 1; j < end; j++) if (prices[j] < prices[tr]) { brk = j; break; }
-      out.push({ pre_ath_idx: e.pre_ath_idx, trough_idx: tr, sample_idx: k, resolve_idx: end, mdd, held: brk === -1, days_to_ath: brk === -1 ? end - k : null, days_to_break: brk === -1 ? null : brk - k, final_mdd: e.min_dd });
+      out.push({ pre_ath_idx: e.pre_ath_idx, trough_idx: tr, sample_idx: k, resolve_idx: end, mdd, held: brk === -1, days_to_ath: brk === -1 ? end - k : null, days_to_break: brk === -1 ? null : brk - k, final_mdd: e.min_dd, recovery: (prices[k] - prices[tr]) / (athP - prices[tr]) });
     }
   }
   return out;
@@ -573,6 +608,8 @@ export function computeRecoveryMatrixByPace(prices: number[], levels: number[] =
 }
 
 export type HoldTier = {
+  /** 判定要素の名前と、今回の値（ダッシュボードの「判定の内訳」に出す） */
+  factor?: string; now?: string;
   label: string; cond: HoldCondition; n: number; held: number; broke: number;
   pHold: number | null; pBreak: number | null; lowSample: boolean; samples: HoldSample[];
 };
@@ -588,6 +625,8 @@ export type MddHoldResult = { applicable: false; reason: string } | {
   rsiNow: number | null; rsiAtTrough: number | null; rsiBand: RsiBand | null; rsi: (number | null)[];
   /** DD開始後にRSIが30を割った回数（今が何回目の30割れか）と、回数の累計（過去事例の表示用） */
   rsiBreaks: number; rsiBreakCum: number[];
+  /** 底値後のRSI70超え：今回超えたか（その日・戻し率・区分）、底値後のRSIの最高値、同じ深さの過去の局面全体での底割れ率 */
+  rsi70: { crossed: boolean; idx: number | null; recovery: number | null; bandLabel: string | null; maxRsiSinceTrough: number | null; overall: { n: number; held: number; broke: number; pBreak: number | null } };
 };
 
 function tierOf(label: string, cond: HoldCondition, prices: number[], episodes: Episode[], rsi?: (number | null)[]): HoldTier {
@@ -621,18 +660,46 @@ export function computeMddHoldProbability(prices: number[], stats: StatsTable, s
   const band = rsiBandOf(rsiAtTrough);
   const breakCum = rsiBreakCum(rsi);
   const breaks = countRsiBreaks(breakCum, state.start_idx, prices.length - 1);
+  // 底値後のRSI70超え
+  const last = prices.length - 1;
+  let r70 = -1, maxRsi: number | null = null;
+  for (let k = state.trough_idx + 1; k <= last; k++) {
+    const v = rsi[k], vp = rsi[k - 1];
+    if (v != null && (maxRsi == null || v > maxRsi)) maxRsi = v;
+    if (r70 < 0 && v != null && v >= RSI_OVERBOUGHT && (vp == null || vp < RSI_OVERBOUGHT)) r70 = k;
+  }
+  const r70Samples = collectRsi70Samples(prices, rsi, stats.episodes, b.upper);
+  const r70Broke = r70Samples.filter((x) => !x.held).length;
+  const r70Recov = r70 >= 0 ? (prices[r70] - prices[state.trough_idx]) / (prices[state.pre_ath_idx] - prices[state.trough_idx]) : null;
+  const r70Band = r70Recov != null ? rsi70RecoveryBandOf(r70Recov) : null;
+  let rsi70Tier: HoldTier | null = null;
+  if (r70Band) {
+    const smp = r70Samples.filter((x) => rsi70RecoveryBandOf(x.recovery ?? 0).key === r70Band.key);
+    const held = smp.filter((x) => x.held).length, n = smp.length;
+    rsi70Tier = {
+      label: `MDD ${b.upper}%以下の局面・底値後のRSI70超え（その時の戻し${r70Band.label}）`,
+      cond: { mddUpper: b.upper, mddLower: -Infinity, minRecovery: r70Band.min, minDaysSinceTrough: 0 },
+      n, held, broke: n - held, pHold: n ? round1(held / n * 100) : null, pBreak: n ? round1((n - held) / n * 100) : null, lowSample: n < LOW_SAMPLE_N, samples: smp,
+    };
+  }
+  // 判定要素の名前と今回の値を付ける（ダッシュボードの「判定の内訳」用）
+  const F = (t: HoldTier, factor: string, now: string): HoldTier => Object.assign(t, { factor, now });
+  const mddNow = `MDD ${state.mdd.toFixed(1)}%`;
   const tiers = [
-    tierOf(`MDD ${b.label}・戻し${rl}以上・底値から${dts}日以上`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: dts }, prices, stats.episodes),
-    ...(band ? [tierOf(`MDD ${b.label}・戻し${rl}以上・底値のRSI ${band.label}`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0, troughRsiMin: band.min, troughRsiMax: band.max }, prices, stats.episodes, rsi)] : []),
+    F(tierOf(`MDD ${b.label}・戻し${rl}以上・底値から${dts}日以上`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: dts }, prices, stats.episodes), "深さ・戻し・底値からの日数", `${mddNow}・戻し${rl}・底値から${dts}日`),
+    ...(band ? [F(tierOf(`MDD ${b.label}・戻し${rl}以上・底値のRSI ${band.label}`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0, troughRsiMin: band.min, troughRsiMax: band.max }, prices, stats.episodes, rsi), "底値の日のRSI", `RSI ${rsiAtTrough}（${band.label.replace(/（.*）$/, "")}）`)] : []),
     // DD開始後、今が何回目のRSI30割れか（同じ回数だった過去の時点に絞る）
-    ...(rsiNow != null ? [tierOf(`MDD ${b.label}・戻し${rl}以上・DD開始後${rsiBreaksLabel(breaks)}`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0, rsiBreaks: breaks }, prices, stats.episodes, rsi)] : []),
-    tierOf(`MDD ${b.label}・戻し${rl}以上`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0 }, prices, stats.episodes),
-    tierOf(`MDD ${wide.upper}〜${wide.lower === -Infinity ? "" : wide.lower}%（隣接バケット含む）・戻し${rl}以上`, { mddUpper: wide.upper, mddLower: wide.lower, minRecovery: r, minDaysSinceTrough: 0 }, prices, stats.episodes),
+    ...(rsiNow != null ? [F(tierOf(`MDD ${b.label}・戻し${rl}以上・DD開始後${rsiBreaksLabel(breaks)}`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0, rsiBreaks: breaks }, prices, stats.episodes, rsi), "RSI30割れの回数", breaks > 0 ? `DD開始後${breaks}回目` : "まだ30を割っていない")] : []),
+    // 底値後のRSI70超え（今回すでに超えていれば、同じ深さ以上の局面で、RSI70超えの時点の戻し率が同じ区分だった過去に絞る）
+    ...(rsi70Tier ? [F(rsi70Tier, "底値後のRSI70超え", `RSI70超え・その時の戻し${Math.round((r70Recov ?? 0) * 100)}%`)] : []),
+    F(tierOf(`MDD ${b.label}・戻し${rl}以上`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0 }, prices, stats.episodes), "深さ・戻し", `${mddNow}・戻し${rl}`),
+    F(tierOf(`MDD ${wide.upper}〜${wide.lower === -Infinity ? "" : wide.lower}%（隣接バケット含む）・戻し${rl}以上`, { mddUpper: wide.upper, mddLower: wide.lower, minRecovery: r, minDaysSinceTrough: 0 }, prices, stats.episodes), "深さ（前後の区分も含む）・戻し", `${mddNow}・戻し${rl}`),
   ];
   const rec = currentRecoveryStep(state, PROGRESSION_LEVELS);
   const recCell = rec ? stats.recoveryMatrix.find((c) => c.fromLevel === rec.fromLevel && c.steps === rec.steps) : undefined;
   if (recCell) {
     tiers.unshift({
+      factor: "節目からの回復段階", now: `節目${rec!.fromLevel}%から${rec!.steps}段階回復（${recCell.toLevel}%まで）`,
       label: `節目 ${rec!.fromLevel}%・${rec!.steps}段階回復（${recCell.toLevel}%）`,
       cond: { mddUpper: rec!.fromLevel, mddLower: rec!.fromLevel - 5, minRecovery: NaN, minDaysSinceTrough: 0 },
       n: recCell.occurrences, held: recCell.bottomHeld, broke: recCell.occurrences - recCell.bottomHeld,
@@ -676,6 +743,7 @@ export function computeMddHoldProbability(prices: number[], stats: StatsTable, s
         if (cell) {
           recoveryPaceInfo = { fromLevel: rec!.fromLevel, steps: rec!.steps, daysElapsed, paceTier, cutMedian: cell.cutMedian };
           tiers.unshift({
+            factor: "回復の速さ", now: `${cell.toLevel}%まで${daysElapsed}日（${PACE_TIER_LABEL[paceTier]}）`,
             label: `節目 ${rec!.fromLevel}%・${rec!.steps}段階回復（${cell.toLevel}%）・回復${daysElapsed}日（${PACE_TIER_LABEL[paceTier]}）`,
             cond: { mddUpper: rec!.fromLevel, mddLower: rec!.fromLevel - 5, minRecovery: NaN, minDaysSinceTrough: 0 },
             n: cell.occurrences, held: cell.bottomHeld, broke: cell.occurrences - cell.bottomHeld,
@@ -696,6 +764,8 @@ export function computeMddHoldProbability(prices: number[], stats: StatsTable, s
     breakDistribution: DEPTH_BUCKETS.map((bk, i) => ({ label: bk.label, count: broken.filter((s) => depthBucketIndex(s.final_mdd) === i).length })),
     nextLevelProgression, recoveryPaceInfo,
     rsiNow, rsiAtTrough, rsiBand: band, rsi, rsiBreaks: breaks, rsiBreakCum: breakCum,
+    rsi70: { crossed: r70 >= 0, idx: r70 >= 0 ? r70 : null, recovery: r70Recov, bandLabel: r70Band?.label ?? null, maxRsiSinceTrough: maxRsi,
+      overall: { n: r70Samples.length, held: r70Samples.length - r70Broke, broke: r70Broke, pBreak: r70Samples.length ? round1(r70Broke / r70Samples.length * 100) : null } },
   };
 }
 

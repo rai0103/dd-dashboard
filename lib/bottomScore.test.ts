@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   detectEpisodes, countFakeRalliesInRange, isCleanRecovery, computeDepthStats, computeLevelProgression,
   computeReboundProgression, computeLevelTransitionDays, buildStatsTable, deriveCurrentState, depthBucketIndex,
-  collectHoldSamples, computeMddHoldProbability, rsiSeries, rsiBandOf, rsiBreakCum, countRsiBreaks, rsiBreaksLabel, collectRecoverySamples, computeRecoveryMatrix,
+  collectHoldSamples, computeMddHoldProbability, rsiSeries, rsiBandOf, rsiBreakCum, countRsiBreaks, rsiBreaksLabel, collectRsi70Samples, rsi70RecoveryBandOf, detectEpisodes as detectEps, collectRecoverySamples, computeRecoveryMatrix,
   collectCrashOccurrences, computeCrashFrequency, CRASH_RISK_THRESHOLDS,
   computeLevelProgressionByPace, collectRecoveryPaceSamples, computeRecoveryMatrixByPace, paceTierOf,
 } from "./bottomScore.ts";
@@ -154,7 +154,8 @@ test("SP500全履歴: 統計テーブルが全データから算出され、日�
   const h3 = computeMddHoldProbability(prices3, stats3);
   assert.equal(h3.applicable, true);
   if (h3.applicable) {
-    assert.equal(h3.tiers.length, 3 + (h3.rsiBand ? 1 : 0) + (h3.rsiNow != null ? 1 : 0)); // RSIが計算できるときは、RSIの条件（底値のRSI・30割れの回数）も加わる
+    assert.equal(h3.tiers.length, 3 + (h3.rsiBand ? 1 : 0) + (h3.rsiNow != null ? 1 : 0) + (h3.rsi70.crossed ? 1 : 0)); // RSIが計算できるときは、RSIの条件（底値のRSI・30割れの回数・底値後のRSI70超え）も加わる
+    assert.ok(h3.tiers.every((t) => t.factor && t.now));
     assert.ok(h3.tier.n > 0 && h3.tier.pHold! + h3.tier.pBreak! === 100);
     assert.equal(h3.tier.held + h3.tier.broke, h3.tier.n);
     assert.equal(h3.breakDistribution.reduce((s, b) => s + b.count, 0), h3.tier.broke);
@@ -356,4 +357,20 @@ test("RSI30割れの回数：30以上→30未満を1回と数える。区間の�
   assert.equal(countRsiBreaks(cum, 3, 9), 3); // 3日目〜：28（5日目）・29.9（7日目）・20（9日目）
   assert.equal(countRsiBreaks(cum, 2, 2), 1);
   assert.equal(rsiBreaksLabel(0), "RSI30割れなし"); assert.equal(rsiBreaksLabel(2), "RSI30割れ2回目"); assert.equal(rsiBreaksLabel(5), "RSI30割れ3回目以上");
+});
+
+test("底値後のRSI70超え：最初の1回を採り、その後ATHまでに底値を割ったか・その時の戻し率", () => {
+  // 上昇→急落（底）→急反発でRSI70超え→再び下落して底割れ→ATH更新
+  const up = Array.from({ length: 30 }, (_, i) => 100 + (i + 1) * 2); // 160まで（ATH）
+  const down = Array.from({ length: 10 }, (_, i) => 160 - (i + 1) * 4); // 120まで（底）
+  const bounce = Array.from({ length: 18 }, (_, i) => 120 + (i + 1) * 2); // 156まで（RSI70超え）
+  const down2 = Array.from({ length: 20 }, (_, i) => 156 - (i + 1) * 2.2); // 112まで（底割れ）
+  const rec = Array.from({ length: 40 }, (_, i) => 112 + (i + 1) * 1.5); // 172（ATH更新）
+  const prices = [...up, ...down, ...bounce, ...down2, ...rec];
+  const rsi = rsiSeries(prices);
+  const smp = collectRsi70Samples(prices, rsi, detectEps(prices), -5);
+  assert.equal(smp.length, 1);
+  assert.equal(smp[0].held, false); // RSI70超えのあと底値（99）を割った
+  assert.ok(smp[0].recovery! > 0 && smp[0].recovery! < 1);
+  assert.equal(rsi70RecoveryBandOf(0.45).key, "30-50"); assert.equal(rsi70RecoveryBandOf(0.8).key, "ge70");
 });

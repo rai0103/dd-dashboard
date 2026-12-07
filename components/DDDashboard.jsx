@@ -7045,12 +7045,82 @@ function RecoveryMatrixTable({ matrix }) {
       ))}</tbody></table></div>
   );
 }
+// 底値判定の内訳：いま判定に使っている要素ごとに、今回の値・過去の同じ条件での結果（底値確定→ATH／底割れ）を並べる。
+// 採用（▶）は、上から順にサンプル15件以上を満たす最初の条件。判定に使わない参考の要素（下落の速さ・RSI70未到達）も末尾に出す。
+// compact：ダッシュボードの小さな枠用（要素・今回・確定率の棒だけ）
+function bottomFactorRows(h) {
+  if (!h?.applicable) return [];
+  const rows = h.tiers.map((t) => ({ key: t.label, factor: t.factor ?? t.label, now: t.now ?? "", cond: t.label, n: t.n, pHold: t.pHold, pBreak: t.pBreak, held: t.held, broke: t.broke, adopted: t === h.tier, lowSample: t.lowSample }));
+  if (h.rsi70 && !h.rsi70.crossed) {
+    const o = h.rsi70.overall;
+    rows.push({ key: "rsi70-wait", factor: "底値後のRSI70超え", now: `まだ（底値後の最高 ${h.rsi70.maxRsiSinceTrough ?? "—"}）`, cond: `参考：同じ深さ以上の局面で、RSI70を超えたあと底値を割った割合（判定には未使用）`, n: o.n, pHold: o.pBreak == null ? null : Math.round((100 - o.pBreak) * 10) / 10, pBreak: o.pBreak, held: o.held, broke: o.broke, info: true, lowSample: o.n < LOW_SAMPLE_N });
+  }
+  if (h.nextLevelProgression) {
+    const x = h.nextLevelProgression;
+    rows.push({ key: "pace", factor: "下落の速さ", now: `${x.daysElapsed}日で${x.from}%（${PACE_TIER_LABEL[x.paceTier]}）`, cond: `参考：次の節目${x.to}%まで下がった割合（判定には未使用）`, n: x.n, pHold: x.p == null ? null : Math.round((100 - x.p) * 10) / 10, pBreak: x.p, held: null, broke: null, info: true, lowSample: x.lowSample });
+  }
+  return rows;
+}
+function BottomFactorTable({ h, compact = false, onOpen }) {
+  const rows = bottomFactorRows(h);
+  if (!rows.length) return <div className="text-[11px] py-3 text-center" style={{ color: C.textDim }}>{h?.reason || "判定対象外です"}</div>;
+  const used = rows.filter((r) => !r.info);
+  const pct = (v) => (v == null ? "—" : `${v}%`);
+  const bar = (r) => (
+    <div className="flex items-center gap-1 min-w-0">
+      <div className="flex-1 h-1.5 rounded overflow-hidden flex" style={{ background: C.panel2, minWidth: 40 }}>
+        {r.pHold != null && <div style={{ width: `${r.pHold}%`, background: r.info ? C.textDim : C.teal }} />}
+        {r.pBreak != null && <div style={{ width: `${r.pBreak}%`, background: r.info ? C.borderSoft : C.rust }} />}
+      </div>
+    </div>
+  );
+  if (compact) return (
+    <div className="h-full flex flex-col gap-1 p-2 cursor-pointer" onClick={onOpen} title="クリックで詳細（要素ごとの過去の結果・過去事例）">
+      <div className="text-[10px]" style={{ color: C.textDim }}>いま<b style={{ color: C.text }}>{used.length}個</b>の要素で判定・採用：<span style={{ color: C.teal }}>{h.tier.factor ?? h.tier.label}</span></div>
+      <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-1">
+        {rows.map((r) => (
+          <div key={r.key} className="rounded px-1.5 py-1" style={{ background: r.adopted ? `${C.teal}1f` : C.panel2, border: `1px solid ${r.adopted ? C.teal : "transparent"}`, opacity: r.info ? 0.7 : 1 }}>
+            <div className="flex items-center justify-between gap-1 text-[10px]">
+              <span className="truncate" style={{ color: r.adopted ? C.teal : C.text, fontWeight: r.adopted ? 700 : 400 }}>{r.adopted ? "▶ " : ""}{r.factor}{r.info ? "（参考）" : ""}</span>
+              <span className="mono shrink-0" style={{ color: r.info ? C.textDim : C.teal }}>{r.info && r.key === "pace" ? `下落 ${pct(r.pBreak)}` : `確定 ${pct(r.pHold)}`}<span style={{ color: C.textDim }}>（{r.n}）</span></span>
+            </div>
+            <div className="text-[9px] truncate" style={{ color: C.textMuted }}>今回：{r.now}</div>
+            {bar(r)}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+  const th = "text-left font-normal py-1 px-2", td = "py-1 px-2";
+  return (
+    <div>
+      <div className="text-[11px] mb-2" style={{ color: C.textMuted }}>
+        いま<b style={{ color: C.text }}>{used.length}個</b>の要素で判定しています。上から順に、過去の同じ条件のサンプルが{LOW_SAMPLE_N}件以上ある最初の要素（▶）の確率を採用しています。
+      </div>
+      <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr style={{ color: C.textDim }}>
+        <th className={th}>判定要素</th><th className={th}>今回</th><th className={th}>過去の同じ条件</th><th className={th}>n</th><th className={th}>底値確定→ATH</th><th className={th}>底割れ</th><th className={th} style={{ width: 120 }} />
+      </tr></thead>
+        <tbody>{rows.map((r) => (
+          <tr key={r.key} style={{ borderTop: `1px solid ${C.borderSoft}`, color: r.adopted ? C.text : C.textMuted, background: r.adopted ? `${C.teal}14` : undefined, opacity: r.info ? 0.75 : 1 }}>
+            <td className={td} style={{ fontWeight: r.adopted ? 700 : 400, color: r.adopted ? C.teal : undefined, whiteSpace: "nowrap" }}>{r.adopted ? "▶ " : ""}{r.factor}{r.info ? "（参考）" : ""}</td>
+            <td className={td} style={{ color: C.text }}>{r.now}</td>
+            <td className={td} style={{ fontSize: 10 }}>{r.cond}</td>
+            <td className={`${td} mono`}>{r.n}<LowSampleBadge n={r.n} /></td>
+            <td className={`${td} mono`} style={{ color: r.info ? undefined : C.teal }}>{r.key === "pace" ? "—" : `${pct(r.pHold)}${r.held != null ? `（${r.held}）` : ""}`}</td>
+            <td className={`${td} mono`} style={{ color: r.info ? undefined : C.rust }}>{r.key === "pace" ? `下落 ${pct(r.pBreak)}` : `${pct(r.pBreak)}${r.broke != null ? `（${r.broke}）` : ""}`}</td>
+            <td className={td}>{bar(r)}</td>
+          </tr>
+        ))}</tbody></table></div>
+    </div>
+  );
+}
 // 「採用条件に当てはまった過去事例」テーブルの列ごとの並べ替えキー（底値判定サンプル1件＝HoldSample）。
 // BottomScoreModalContentはVOO・QQQ両方で同じコンポーネントを使うため、ここに実装するだけで両方に反映される。
 const BOTTOM_CASE_SORT_COLS = {
   preAth: { label: "直前ATH", get: (s) => s.pre_ath_idx },
   troughDate: { label: "底値日", get: (s) => s.trough_idx },
   mdd: { label: "その時点のMDD", get: (s) => s.mdd },
+  recovery: { label: "その時点の戻し率", get: (s) => s.recovery ?? -1 },
   result: { label: "結果", get: (s) => (s.held ? 1 : 0) },
   days: { label: "日数", get: (s) => (s.held ? s.days_to_ath : s.days_to_break) },
   finalMdd: { label: "局面の最終MDD", get: (s) => s.final_mdd },
@@ -7119,25 +7189,21 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
           </div>
 
           <div>
-            {sectionTitle("条件別の底値確定確率", `（上から順に、n≥${LOW_SAMPLE_N}を満たす最初の条件を採用）`)}
-            <div className="overflow-x-auto"><table className="w-full text-xs mono"><thead><tr style={{ color: C.textDim }}><th className={th}>条件</th><th className={th}>n</th><th className={th}>底値確定→ATH</th><th className={th}>底割れ</th></tr></thead>
-              <tbody>{h.tiers.map((t) => (
-                <tr key={t.label} style={{ borderTop: `1px solid ${C.borderSoft}`, color: t === h.tier ? C.text : C.textMuted }}>
-                  <td className={td}>{t === h.tier ? "▶ " : ""}{t.label}</td><td className={td}>{t.n}<LowSampleBadge n={t.n} /></td><td className={td} style={{ color: t === h.tier ? C.teal : undefined }}>{pctCell(t.pHold)}（{t.held}）</td><td className={td}>{pctCell(t.pBreak)}（{t.broke}）</td>
-                </tr>
-              ))}</tbody></table></div>
+            {sectionTitle("判定の内訳：要素ごとの過去の結果と今回", "（▶が採用している要素）")}
+            <BottomFactorTable h={h} />
           </div>
 
           <div>
             {sectionTitle("採用条件に当てはまった過去事例", `（見出しクリックで並べ替え・${h.tier.n}件）`)}
             <div className="overflow-auto" style={{ maxHeight: 320 }}><table className="w-full text-xs mono"><thead style={{ position: "sticky", top: 0, zIndex: 1, background: C.panel }}><tr style={{ color: C.textDim }}>
-              {caseSortTh("preAth")}{caseSortTh("troughDate")}{caseSortTh("mdd")}{caseSortTh("rsi")}{caseSortTh("rsiBreaks")}{caseSortTh("result")}{caseSortTh("days")}{caseSortTh("finalMdd")}
+              {caseSortTh("preAth")}{caseSortTh("troughDate")}{caseSortTh("mdd")}{caseSortTh("recovery")}{caseSortTh("rsi")}{caseSortTh("rsiBreaks")}{caseSortTh("result")}{caseSortTh("days")}{caseSortTh("finalMdd")}
             </tr>
               {/* 今回の状況（過去事例と同じ並び。スクロールしても見出しの下に残る） */}
               <tr style={{ background: `${C.amber}1f`, borderTop: `1px solid ${C.amber}`, borderBottom: `1px solid ${C.amber}` }} title="今回の状況（過去事例と同じ並び）">
                 <td className={td} style={{ color: C.amber, fontWeight: 700 }}>今回 {fmtIdxDate(FULL, h.state.pre_ath_idx)}</td>
                 <td className={td}>{fmtIdxDate(FULL, h.state.trough_idx)}</td>
                 <td className={td}>{h.state.mdd.toFixed(2)}%</td>
+                <td className={td}>{(Math.max(0, Math.min(1, h.state.recovery_ratio)) * 100).toFixed(0)}%</td>
                 <td className={td} style={{ color: rsiColor(h.rsiAtTrough) }}>{h.rsiAtTrough ?? "—"}</td>
                 <td className={td}>{h.rsiBreaks > 0 ? `${h.rsiBreaks}回目` : "なし"}</td>
                 <td className={td} style={{ color: C.amber }}>判定中（底値{h.tier.pHold ?? "—"}%で確定）</td>
@@ -7148,6 +7214,7 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
               <tbody>{sortedCases.map((s) => (
                 <tr key={`${s.trough_idx}-${s.sample_idx}`} style={{ borderTop: `1px solid ${C.borderSoft}` }}>
                   <td className={td}>{fmtIdxDate(FULL, s.pre_ath_idx)}</td><td className={td}>{fmtIdxDate(FULL, s.trough_idx)}</td><td className={td}>{s.mdd.toFixed(2)}%</td>
+                  <td className={td}>{s.recovery != null ? `${(s.recovery * 100).toFixed(0)}%` : "—"}</td>
                   <td className={td} style={{ color: rsiColor(h.rsi?.[s.trough_idx]) }}>{h.rsi?.[s.trough_idx] ?? "—"}</td>
                   <td className={td}>{(() => { const n = sampleRsiBreaks(s, h); return n < 0 ? "—" : n === 0 ? "なし" : `${n}回目`; })()}</td>
                   <td className={td} style={{ color: s.held ? C.teal : C.rust }}>{s.held ? "底値確定→ATH更新" : "底割れ"}</td>
@@ -7581,15 +7648,17 @@ function MobileBottomScorePage({ bottom, FULL, instrumentLabel = "VOO", bottomIn
       <div className="rounded-lg h-full flex flex-col" style={{ background: C.panel, border: `1px solid ${C.border}` }}>
         <div className="px-3 pt-2 shrink-0 flex items-center justify-between gap-2">
           <div className="flex items-center gap-0.5">
-            {[["score", "底値判定"], ["forecast", "年間予測"]].map(([k, l]) => (<button key={k} onClick={() => setTab(k)} className="text-[11px] px-2 py-1 rounded whitespace-nowrap" style={{ color: tab === k ? C.bg : C.textMuted, background: tab === k ? C.teal : "transparent", fontWeight: tab === k ? 700 : 400 }}>{l}</button>))}
+            {[["score", "底値判定"], ["factors", "内訳"], ["forecast", "年間予測"]].map(([k, l]) => (<button key={k} onClick={() => setTab(k)} className="text-[11px] px-2 py-1 rounded whitespace-nowrap" style={{ color: tab === k ? C.bg : C.textMuted, background: tab === k ? C.teal : "transparent", fontWeight: tab === k ? 700 : 400 }}>{l}</button>))}
           </div>
-          {tab === "score"
+          {tab !== "forecast"
             ? <div className="flex items-center gap-0.5">
                 {[["voo", "VOO"], ["qqq", "QQQ"]].map(([k, l]) => (<button key={k} disabled={k === "qqq" && !qqqAvailable} onClick={() => setBottomInstrument(k)} className="text-[10px] px-1.5 py-0.5 rounded whitespace-nowrap" style={{ color: bottomInstrument === k ? C.bg : C.textMuted, background: bottomInstrument === k ? C.violet : "transparent", fontWeight: bottomInstrument === k ? 700 : 400, opacity: k === "qqq" && !qqqAvailable ? 0.35 : 1, border: "none" }}>{l}</button>))}
               </div>
             : <span className="text-[10px] whitespace-nowrap" style={{ color: C.textDim }}>詳細 ›</span>}
         </div>
-        {tab === "score"
+        {tab === "factors"
+          ? <div className="flex-1 min-h-0"><BottomFactorTable h={bottom.hold} compact onOpen={onOpen} /></div>
+          : tab === "score"
           ? <div className="flex-1 min-h-0"><BottomScorePanelBody bottom={bottom} FULL={FULL} instrumentLabel={instrumentLabel} onOpen={onOpen} large qqqGapStats={qqqGapStats} currentQqqDD={currentQqqDD} /></div>
           : <div className="flex-1 min-h-0"><YearForecastPanelBody forecast={forecast} forecastYear={forecastYear} history={history} forecastPath={forecastPath} basePrice={basePrice} onOpen={onOpenForecast} large /></div>}
       </div>
@@ -10074,19 +10143,21 @@ export default function DDDashboard() {
             {/* bottom-far-right: 底値判定スコア／年騰落率予測（タブ切替、同じ枠を共用） */}
             <div style={{ minHeight: 0 }}>
               <Panel
-                title={bottomPanelTab === "score" ? (activeBottom.hold.applicable ? <>{activeBottomLabel}底値判定 <span className="mono" style={{ color: depthColor(activeBottom.hold.state.mdd) }}>{bottomLabel(activeBottomFull, activeBottom.hold.state)}</span></> : `${activeBottomLabel}底値判定`) : `${forecastYear}年 年間予測`}
+                title={bottomPanelTab !== "forecast" ? (activeBottom.hold.applicable ? <>{activeBottomLabel}底値判定 <span className="mono" style={{ color: depthColor(activeBottom.hold.state.mdd) }}>{bottomLabel(activeBottomFull, activeBottom.hold.state)}</span></> : `${activeBottomLabel}底値判定`) : `${forecastYear}年 年間予測`}
                 action={<div className="flex items-center gap-1">
                   <div className="flex items-center gap-0.5">
-                    {[["score", "底値判定"], ["forecast", "年間予測"]].map(([k, l]) => (<button key={k} onClick={() => setBottomPanelTab(k)} className="text-[10px] px-1 py-0.5 rounded whitespace-nowrap" style={{ color: bottomPanelTab === k ? C.bg : C.textMuted, background: bottomPanelTab === k ? C.teal : "transparent", fontWeight: bottomPanelTab === k ? 700 : 400 }}>{l}</button>))}
+                    {[["score", "底値判定"], ["factors", "内訳"], ["forecast", "年間予測"]].map(([k, l]) => (<button key={k} onClick={() => setBottomPanelTab(k)} className="text-[10px] px-1 py-0.5 rounded whitespace-nowrap" style={{ color: bottomPanelTab === k ? C.bg : C.textMuted, background: bottomPanelTab === k ? C.teal : "transparent", fontWeight: bottomPanelTab === k ? 700 : 400 }}>{l}</button>))}
                   </div>
-                  {bottomPanelTab === "score" && <div className="flex items-center gap-0.5">
+                  {bottomPanelTab !== "forecast" && <div className="flex items-center gap-0.5">
                     {[["voo", "VOO"], ["qqq", "QQQ"]].map(([k, l]) => (<button key={k} disabled={k === "qqq" && !dQqq} onClick={() => setBottomScoreInstrument(k)} className="text-[10px] px-1 py-0.5 rounded whitespace-nowrap" style={{ color: bottomScoreInstrument === k ? C.bg : C.textMuted, background: bottomScoreInstrument === k ? C.violet : "transparent", fontWeight: bottomScoreInstrument === k ? 700 : 400, opacity: k === "qqq" && !dQqq ? 0.35 : 1, border: "none", cursor: k === "qqq" && !dQqq ? "default" : "pointer" }} title={k === "qqq" && !dQqq ? "QQQのトラックレコードが未取り込みです" : undefined}>{l}</button>))}
                   </div>}
-                  <button onClick={() => setModal({ type: bottomPanelTab === "score" ? "bottomScore" : "yearForecast" })} title={bottomPanelTab === "score" ? "条件別の確率・過去事例・統計テーブルを表示" : "4指標の予測値・確率・根拠、予測軌跡を表示"} style={{ background: "transparent", border: "none", cursor: "pointer" }}><Info size={14} style={{ color: C.textDim }} /></button>
+                  <button onClick={() => setModal({ type: bottomPanelTab !== "forecast" ? "bottomScore" : "yearForecast" })} title={bottomPanelTab === "score" ? "条件別の確率・過去事例・統計テーブルを表示" : "4指標の予測値・確率・根拠、予測軌跡を表示"} style={{ background: "transparent", border: "none", cursor: "pointer" }}><Info size={14} style={{ color: C.textDim }} /></button>
                 </div>}
                 className="h-full"
               >
-                {bottomPanelTab === "score"
+                {bottomPanelTab === "factors"
+                  ? <BottomFactorTable h={activeBottom.hold} compact onOpen={() => setModal({ type: "bottomScore" })} />
+                  : bottomPanelTab === "score"
                   ? <BottomScorePanelBody bottom={activeBottom} FULL={activeBottomFull} instrumentLabel={activeBottomLabel} onOpen={() => setModal({ type: "bottomScore" })} qqqGapStats={qqqGapStats} currentQqqDD={dQqq?.currentDD ?? null} />
                   : <YearForecastPanelBody forecast={yearForecast} forecastYear={forecastYear} history={yearForecastHistory} forecastPath={yearForecastChartPath} basePrice={thisYearStartPrice} onOpen={() => setModal({ type: "yearForecast" })} />}
               </Panel>
