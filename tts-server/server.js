@@ -275,6 +275,26 @@ async function researchWithGemini(prompt) {
   return { text, urls };
 }
 
+// POST /api/acronym-readings { terms: string[], context?: string } -> { text }（1行に1件「略称｜読み（ひらがな）」）
+// ナレーションに出てくる英字の略称（GAFAM・BAAJA 等）の、日本の報道で一般的な読み方を、Gemini（Google検索）で調べる。
+// 結果の読み取りと辞書への登録はブラウザ側（lib/explainer/acronyms.ts）で行う
+async function handlePostAcronymReadings(req, res) {
+  const body = await readJsonBody(req);
+  const terms = (body && Array.isArray(body.terms) ? body.terms : []).map((t) => String(t || '').trim()).filter((t) => /^[A-Z&]{2,10}$/.test(t)).slice(0, 40);
+  if (!terms.length) { sendJson(res, 400, { error: 'BAD_REQUEST', message: 'terms が空です。' }); return; }
+  const context = body && typeof body.context === 'string' ? body.context.trim().slice(0, 300) : '';
+  const prompt = `次の英字の略称それぞれについて、日本のニュース・報道・解説で一般的に使われている読み方を、Web検索で確認して答えてください。\n` +
+    `・読み方は、日本語の音声合成でそのまま読み上げられる「ひらがな」で書いてください（長音は「ー」）。\n` +
+    `・単語のように読むのが一般的な略称は、その読み（例：GAFAM＝がーふぁむ、NATO＝なとー、ASEAN＝あせあん、OPEC＝おぺっく）。\n` +
+    `・アルファベットを1文字ずつ読むのが一般的な略称は、1文字ずつの読み（例：FRB＝えふあーるびー、GDP＝じーでぃーぴー）。\n` +
+    `・新しい略称で一般的な読みが確認できないときは、英語での読まれ方に近い自然な読みにしてください。\n` +
+    (context ? `・略称が出てくる文脈：${context}\n` : '') +
+    `出力は1行に1件、「略称｜読み」の形だけで書いてください（説明・前置き・番号は書かない）。\n` + terms.join('\n');
+  const r = await researchWithGemini(prompt).catch((e) => ({ text: '', error: String(e && e.message ? e.message : e) }));
+  if (r.error && !r.text) { sendJson(res, 502, { error: 'UPSTREAM_ERROR', message: r.error }); return; }
+  sendJson(res, 200, { text: r.text || '' });
+}
+
 async function handlePostResearch(req, res) {
   const body = await readJsonBody(req);
   const topic = body && typeof body.topic === 'string' ? body.topic.trim() : '';
@@ -624,7 +644,7 @@ async function handlePostReadingDict(req, res) {
   if (!Array.isArray(body)) { sendJson(res, 400, { ok: false, error: '配列を送ってください' }); return; }
   try {
     await fs.mkdir(autoBaseDir(), { recursive: true });
-    await fs.writeFile(readingDictFile(), JSON.stringify(body.slice(0, 300), null, 2));
+    await fs.writeFile(readingDictFile(), JSON.stringify(body.slice(0, 1500), null, 2));
     sendJson(res, 200, { ok: true });
   } catch (e) {
     sendJson(res, 500, { ok: false, error: e && e.message ? e.message : String(e) });
@@ -845,6 +865,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/chat' && req.method === 'POST') { handlePostChat(req, res); return; }
   if (pathname === '/api/image' && req.method === 'POST') { handlePostImage(req, res); return; }
   if (pathname === '/api/research' && req.method === 'POST') { handlePostResearch(req, res); return; }
+  if (pathname === '/api/acronym-readings' && req.method === 'POST') { handlePostAcronymReadings(req, res); return; }
   if (pathname === '/api/free-images' && req.method === 'POST') { handlePostFreeImages(req, res); return; }
   if (pathname === '/api/free-images/rank' && req.method === 'POST') { handlePostFreeImageRank(req, res); return; }
   if (pathname === '/api/free-image-proxy' && req.method === 'GET') { handleGetFreeImageProxy(req, res); return; }

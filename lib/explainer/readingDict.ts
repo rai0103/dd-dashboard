@@ -19,6 +19,8 @@ export interface ReadingEntry {
    * ほかの補正（DD→どろーだうん 等）のあとに最後に当てはめるので、制作者が直したとおりの読みになる
    */
   ctx?: { from: string; to: string }[];
+  /** 英字の略称の読みを、AI（Web検索）で調べて自動で登録した項目（GAFAM＝がーふぁむ 等） */
+  auto?: boolean;
 }
 
 /** 組み込みの項目（制作者が同じ語を登録したら、そちらを優先する） */
@@ -30,6 +32,8 @@ export const BUILTIN_READINGS: ReadingEntry[] = [
 ];
 
 const LS_KEY = 'explainer-reading-dict-v1';
+/** 辞書の項目数の上限（略称の自動登録で増えるため。サーバー側の保存も同じ上限） */
+export const MAX_ENTRIES = 1500;
 let userEntries: ReadingEntry[] = [];
 const listeners = new Set<(list: ReadingEntry[]) => void>();
 
@@ -38,12 +42,12 @@ const kanaOnly = (s: string) => /^[ぁ-ゟー]+$/.test(s);
 function cleanEntry(e: any): ReadingEntry | null {
   const word = String(e?.word ?? '').trim().slice(0, 20);
   const reading = String(e?.reading ?? '').trim().slice(0, 30);
-  const wrong = (Array.isArray(e?.wrong) ? e.wrong : []).map((w: any) => String(w ?? '').trim().slice(0, 30)).filter((w: string) => w && kanaOnly(w) && w !== reading);
+  const wrong = (Array.isArray(e?.wrong) ? e.wrong : []).map((w: any) => String(w ?? '').trim().slice(0, 30)).filter((w: string) => w && kanaOnly(w) && w !== reading).slice(0, 30);
   if (!reading || !kanaOnly(reading)) return null;
   const ctx = (Array.isArray(e?.ctx) ? e.ctx : []).map((c: any) => ({ from: String(c?.from ?? '').trim().slice(0, 40), to: String(c?.to ?? '').trim().slice(0, 40) }))
     .filter((c: { from: string; to: string }) => c.from && c.to && c.from !== c.to && kanaOnly(c.from) && kanaOnly(c.to)).slice(0, 10);
   if (!word && !wrong.length && !ctx.length) return null;
-  return { word, reading, wrong: Array.from(new Set(wrong)), user: true, ...(ctx.length ? { ctx } : {}) };
+  return { word, reading, wrong: Array.from(new Set(wrong)), user: true, ...(ctx.length ? { ctx } : {}), ...(e?.auto ? { auto: true } : {}) };
 }
 
 const keyOf = (e: ReadingEntry) => (e.word ? `w:${e.word}` : `k:${e.wrong.join('|')}`);
@@ -69,7 +73,13 @@ export function setUserReadings(list: any[]): void {
     if (!e || seen.has(keyOf(e))) continue;
     seen.add(keyOf(e)); out.push(e);
   }
-  userEntries = out.slice(0, 300);
+  // 上限を超えたら、自動で登録した略称の古いものから外す（制作者が覚えさせた項目は残す）
+  while (out.length > MAX_ENTRIES) {
+    let i = -1;
+    for (let k = out.length - 1; k >= 0; k--) if (out[k].auto) { i = k; break; }
+    out.splice(i >= 0 ? i : out.length - 1, 1);
+  }
+  userEntries = out;
   listeners.forEach((f) => f(getUserReadings()));
 }
 
@@ -93,16 +103,21 @@ export function upsertReading(e: ReadingEntry): ReadingEntry[] {
   return getUserReadings();
 }
 
+/** この画面で忘れさせた項目（保存のときに、ほかの画面が足した項目と混ぜても戻さない） */
+const removedKeys = new Set<string>();
 export function removeReading(e: ReadingEntry): ReadingEntry[] {
+  removedKeys.add(keyOf(e));
   setUserReadings(userEntries.filter((x) => keyOf(x) !== keyOf(e)));
   return getUserReadings();
 }
 
 /** AIへの指示文（台本生成のシステムプロンプトに足す）。項目が無ければ空文字 */
 export function readingPromptLine(): string {
-  const list = getReadingDict().filter((e) => e.word);
+  const all = getReadingDict().filter((e) => e.word);
+  // 制作者が覚えさせた項目を先に、自動で登録した略称はそのあと（多くなりすぎないよう件数を区切る）
+  const list = [...all.filter((e) => !e.auto).slice(0, 150), ...all.filter((e) => e.auto).slice(0, 150)];
   if (!list.length) return '';
-  return `【読み方の指定】次の語は、読み上げ文（reading）で必ずこの読み方のひらがなで書くこと（他の読み方にしない）：${list.slice(0, 120).map((e) => `${e.word}＝${e.reading}`).join('、')}`;
+  return `【読み方の指定】次の語は、読み上げ文（reading）で必ずこの読み方のひらがなで書くこと（他の読み方にしない）：${list.map((e) => `${e.word}＝${e.reading}`).join('、')}`;
 }
 
 const allIndexes = (s: string, sub: string): number[] => {
@@ -288,7 +303,17 @@ export function loadReadingDict(baseUrl: BaseUrlFn): Promise<ReadingEntry[]> {
 
 /** 辞書を保存する（TTSサーバーとlocalStorageの両方） */
 export async function saveReadingDict(baseUrl: BaseUrlFn): Promise<boolean> {
-  const list = getUserReadings().map(({ word, reading, wrong, ctx }) => ({ word, reading, wrong, ...(ctx?.length ? { ctx } : {}) }));
+  // ほかの画面（夜間の自動生成など）が自動で登録した略称は、この画面の一覧に無くても消さずに残す
+  try {
+    const res = await fetch(`${baseUrl()}/api/reading-dict`, { cache: 'no-store' });
+    const cur = res.ok ? await res.json() : null;
+    if (Array.isArray(cur)) {
+      const have = new Set(userEntries.map((x) => keyOf(x)));
+      const add = cur.map(cleanEntry).filter((x): x is ReadingEntry => !!x && !!x.auto && !have.has(keyOf(x)) && !removedKeys.has(keyOf(x)));
+      if (add.length) setUserReadings([...userEntries, ...add]);
+    }
+  } catch { /* 読めなければ、この画面の一覧のまま保存する */ }
+  const list = getUserReadings().map(({ word, reading, wrong, ctx, auto }) => ({ word, reading, wrong, ...(ctx?.length ? { ctx } : {}), ...(auto ? { auto: true } : {}) }));
   try { localStorage.setItem(LS_KEY, JSON.stringify(list)); } catch { /* ignore */ }
   try {
     const res = await fetch(`${baseUrl()}/api/reading-dict`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(list) });

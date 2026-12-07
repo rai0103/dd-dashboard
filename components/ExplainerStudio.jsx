@@ -7,7 +7,8 @@
 // 違い：台本は「テーマ＋参考情報（テキスト・URL・PDF）」からAIが作る。図解はすべて自作の図形・アイコンで描く（著作権・肖像権への配慮）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fixHaForTts } from "@/lib/explainer/kanaFix";
-import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, readingEditContext, BUILTIN_READINGS } from "@/lib/explainer/readingDict";
+import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, readingEditContext, BUILTIN_READINGS, getReadingDict } from "@/lib/explainer/readingDict";
+import { findAcronyms, spelledVariants, lookupAcronymReadings } from "@/lib/explainer/acronyms";
 import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
 import LowPolyModal from "@/components/LowPolyModal";
@@ -901,6 +902,13 @@ export default function ExplainerStudio() {
       const L = await paraphraseScenes(p.longScenes, inp, p.videoTitle, "long", ac.signal, (k, n) => setGenProgress({ step: `参考資料と同じ言い回しを言い換え中…（長尺 ${k}/${n}）`, done: 1, total: 1 }));
       const S = await paraphraseScenes(p.shortScenes, inp, p.videoTitle, "short", ac.signal, (k, n) => setGenProgress({ step: `参考資料と同じ言い回しを言い換え中…（ショート ${k}/${n}）`, done: 1, total: 1 }));
       let longScenes = L.scenes;
+      let shortScenesOut = S.scenes;
+      // 略称（GAFAM・BAAJA 等）の読みを調べて辞書に登録し、読み上げ文を直してから音声を作る（登録済みの略称は調べない）
+      try {
+        setGenProgress({ step: "略称の読み方を確認中…", done: 1, total: 1 });
+        const found = await ensureAcronymReadings([longScenes, shortScenesOut], `${p.videoTitle || ""}（${topic}）`, ac.signal);
+        if (found.length) { longScenes = withDictReadings(longScenes); shortScenesOut = withDictReadings(shortScenesOut); }
+      } catch (e) { if (e?.name === "AbortError") throw e; /* 調べられなくても台本は作る */ }
       // ナレーション音声は、文章が決まったらすぐ作り始める（画像・背景の用意と同時に進め、プレビュー再生の待ち時間を無くす）。
       // 夜間の自動ドラフトでは作らない（音声はドラフトに残らないため）
       const withNarration = new URLSearchParams(window.location.search).get("autodraft") !== "1";
@@ -977,10 +985,10 @@ export default function ExplainerStudio() {
         await synthNarrations(longScenes, { isStale: () => ac.signal.aborted, onStep: (k, n) => setGenProgress({ step: `ナレーション音声を作成中…（${k}/${n}）`, done: k, total: n }) }).catch(() => null);
       }
       // ラベル（kicker）は、動画の種類と内容からAIが候補（話題を解説・速報解説・用語を解説 等）を選ぶ。生成後も自由に書き換えられる
-      p = { ...p, longScenes, shortScenes: S.scenes, kicker: normalizeKicker(mode, p.kicker), ...(themeQuery ? { themeQuery } : {}) };
+      p = { ...p, longScenes, shortScenes: shortScenesOut, kicker: normalizeKicker(mode, p.kicker), ...(themeQuery ? { themeQuery } : {}) };
       setProject(p); setFormat("long"); setInputOpen(false); setSeekPos(0);
       // 宣伝用ショートの音声も、裏で作っておく（書き出し・ショートのプレビューを速くする）
-      if (withNarration) synthNarrations(S.scenes, { concurrency: 2 }).catch(() => {});
+      if (withNarration) synthNarrations(shortScenesOut, { concurrency: 2 }).catch(() => {});
       // 手動で作った動画のテーマも記録する（夜間の自動生成で同じ話題を選ばないように。自動ドラフトの実行中は、そちらで記録する）
       if ((mode === "news" || mode === "keyword") && new URLSearchParams(window.location.search).get("autodraft") !== "1") {
         addDraftHistory([{ theme: topic.trim(), title: p.videoTitle || "", createdAt: Date.now(), mode, part: 1, source: "manual" }]).catch(() => {});
@@ -1213,6 +1221,32 @@ export default function ExplainerStudio() {
     const r2 = applyReadingDict(x.reading, x.narration);
     return r2 === x.reading ? x : { ...x, reading: r2 };
   }));
+  // [略称の読み] ナレーションに出てくる英字の略称（GAFAM・BAAJA 等）のうち、読み方辞書に無いものを
+  // AI（Web検索）で調べて辞書に登録する（登録済みの略称は調べない）。1文字ずつ読んだ形は間違った読みとして入れ、読み上げ文を直す
+  const acronymAskedRef = useRef(new Set()); // この画面で調べた略称（見つからなかったものも、もう一度は調べない）
+  const [acronymNote, setAcronymNote] = useState("");
+  const ensureAcronymReadings = async (lists, context, signal) => {
+    const known = new Set(getReadingDict().map((e) => e.word).filter(Boolean));
+    const terms = findAcronyms(lists.flat().map((sc) => sc?.narration || "")).filter((t) => !known.has(t) && !acronymAskedRef.current.has(t)).slice(0, 40);
+    if (!terms.length) return [];
+    terms.forEach((t) => acronymAskedRef.current.add(t));
+    let found = [];
+    try { found = await lookupAcronymReadings(getTtsBaseUrl(), terms, String(context || "").slice(0, 300), signal); }
+    catch (e) { if (e?.name === "AbortError") throw e; terms.forEach((t) => acronymAskedRef.current.delete(t)); return []; }
+    // AIが答えなかった略称は、1文字ずつの読みで登録する（次回以降、同じ略称を何度も調べないように）
+    for (const t of terms) if (!found.some((f) => f.term === t)) { const sp = spelledVariants(t)[0]; if (sp) found.push({ term: t, reading: sp }); }
+    for (const f of found) upsertReading({ word: f.term, reading: f.reading, wrong: spelledVariants(f.term).filter((w) => w !== f.reading), user: true, auto: true });
+    if (found.length) {
+      await saveReadingDict(getTtsBaseUrl);
+      setAcronymNote(`略称の読み方を調べて辞書に登録しました：${found.map((f) => `${f.term}＝${f.reading}`).join("、")}`);
+    }
+    return found;
+  };
+  const withDictReadings = (list) => list.map((x) => {
+    if (!x.reading || x.readingStale) return x;
+    const r2 = applyReadingDict(x.reading, x.narration);
+    return r2 === x.reading ? x : { ...x, reading: r2 };
+  });
   const handleReadingBlur = async (sceneId) => {
     const before = readingBaseRef.current[sceneId];
     delete readingBaseRef.current[sceneId];
@@ -1963,6 +1997,16 @@ export default function ExplainerStudio() {
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scenes, rate, voiceIndex, pitch]);
+  // 開いた台本・直したナレーションにある略称も、辞書に無ければ調べて登録し、読み上げ文を直す（台本を作る途中は作成側で行う）
+  useEffect(() => {
+    if (!project || !scenes.length || genBusy) return;
+    if (new URLSearchParams(window.location.search).get("autodraft") === "1") return;
+    const t = setTimeout(async () => {
+      try { const found = await ensureAcronymReadings([scenes], `${project.videoTitle || ""}（${project.topic || ""}）`); if (found.length) applyDictToScenes(); } catch (e) { /* 無視 */ }
+    }, 2500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scenes, genBusy]);
   const exportingRef = useRef(false); // 書き出し中はプレビュー再生をしない（BGM・音声の制御が重なるため）
   // [プレビュー再生の準備] 再生ボタンを押したら、まず全場面のナレーション音声・アバターの動画を用意する（その間はプレビューに進み具合を表示）。
   // 準備ができてもすぐには再生せず、「プレビュー再生の準備ができました」を出し、画面をクリックしたら再生する（いきなり始まらないように）。
@@ -2975,6 +3019,7 @@ export default function ExplainerStudio() {
                   {fmtTime(seekPos * displayTotal)} / {fmtTime(displayTotal)}{totalSec ? "" : "（見込み）"}
                   {narrWarm && <span style={{ color: C.teal }}>　ナレーション音声を作成中 {narrWarm.done}/{narrWarm.total}（プレビュー再生の前に、裏で作っています）</span>}
                 </div>
+                {acronymNote && <div className="text-[10px] flex items-center gap-1" style={{ color: C.teal }}><Check size={10} />{acronymNote}<button onClick={() => setAcronymNote("")} style={{ background: "none", border: "none", color: C.textDim, cursor: "pointer", padding: 0 }}><X size={10} /></button></div>}
                 {SpeedGuide()}
                 <div className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textDim }}>
                   ラベル<input value={project.kicker} onChange={(e) => setProject((p) => ({ ...p, kicker: e.target.value }))} className="w-32 px-1.5 py-0.5 rounded text-[11px]" style={inputStyle} title="左上の色付きラベル" />
