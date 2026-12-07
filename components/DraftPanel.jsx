@@ -1,6 +1,6 @@
 "use client";
 // 自動ドラフト：定期の自動生成（朝・昼など。時刻・曜日・本数・ジャンル・予約テーマ）の設定と、できたドラフトの取り込み
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { THEME_GENRES } from "@/lib/explainer/autoDraftTheme";
 import { getDraftState, importDraft, reopenImported, saveDraftSchedule, setHistorySequel, addDraftHistory, deleteHistory } from "@/lib/explainer/autoDraft";
 import { canPickFolder, scanExportedVideos } from "@/lib/explainer/exportBundle";
@@ -31,6 +31,9 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
   const [slots, setSlots] = useState([]); // 定期の作成（1つ目＝朝、2つ目＝昼）
   const [texts, setTexts] = useState({}); // 定期の作成ごとの予約テーマ（テキスト）
   const [recentOpen, setRecentOpen] = useState(false);
+  const dirtyRef = useRef(false); // 設定（定期の作成・予約テーマ）を画面で書き換えて、まだ保存していない
+  const [newIds, setNewIds] = useState([]); // 画面を開いたあとにできたドラフト（目印を付ける）
+  const knownDraftsRef = useRef(null);
   const [status, setStatus] = useState(null);
   const [drafts, setDrafts] = useState([]);
   const [recent, setRecent] = useState([]);
@@ -49,21 +52,58 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
       setSch(st.schedule);
       const sl = slotsOf(st.schedule);
       setSlots(sl);
-      setTexts(Object.fromEntries(sl.map((x) => [x.id, keywordsToText(x.keywords)])));
+      // 「すぐ作成」の予約は、予約テーマ欄ではなく上の「すぐ作成」の一覧に出す
+      setTexts(Object.fromEntries(sl.map((x) => [x.id, keywordsToText(x.keywords.filter((k) => !k.urgent))])));
+      dirtyRef.current = false;
       setStatus(st.status);
       setDrafts(st.drafts || []);
       setRecent(Array.isArray(st.importedDrafts) ? st.importedDrafts : []);
       // 古いtts-server（起動し直す前）は「最近開いた台本」を返さない
       setServerOld(!Array.isArray(st.importedDrafts));
       setHistory(Array.isArray(st.history) ? st.history : []);
-      if ((st.drafts || []).length) setOpen(true);
+      if ((st.drafts || []).length && !knownDraftsRef.current) setOpen(true); // 最初に開いたときだけ（読み直しのたびには開かない）
+      noteNewDrafts(st.drafts || []);
     } catch (e) {
       setMsg("自動ドラフトの情報を読み込めませんでした（tts-serverが起動しているか確認してください）");
     }
   };
   useEffect(() => { load(); }, [reloadKey]); // reloadKey：動画作成画面の候補から予約を足したら読み直す
+  // 新しくできたドラフトに目印を付け、欄を開く（一覧のいちばん上に出す）
+  function noteNewDrafts(list) {
+    const ids = list.map((d) => d.id);
+    if (knownDraftsRef.current) {
+      const fresh = ids.filter((id) => !knownDraftsRef.current.has(id));
+      if (fresh.length) { setNewIds((v) => [...new Set([...v, ...fresh])]); setOpen(true); }
+    }
+    knownDraftsRef.current = new Set(ids);
+  }
+  // 裏で作っている（「すぐ作成」・定期の作成）ドラフトができたら表示するため、定期的に読み直す。
+  // 作成中・「すぐ作成」の予約があるときは30秒ごと、それ以外は3分ごと。設定を書き換え中なら、設定欄は読み直さない
+  const urgentList = (sch?.keywords || []).filter((k) => k.urgent);
+  const active = status?.state === "running" || urgentList.length > 0;
+  useEffect(() => {
+    const t = setInterval(async () => {
+      if (document.hidden) return;
+      if (!dirtyRef.current) { load(); return; }
+      try {
+        const st = await getDraftState();
+        setStatus(st.status); setDrafts(st.drafts || []); setRecent(Array.isArray(st.importedDrafts) ? st.importedDrafts : []); setHistory(Array.isArray(st.history) ? st.history : []);
+        noteNewDrafts(st.drafts || []);
+      } catch (e) { /* 次の回に読み直す */ }
+    }, active ? 30000 : 180000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
 
-  const patchSlot = (id, patch) => setSlots((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  // 「すぐ作成」の予約を取り消す（作成中のものは取り消せない）
+  const cancelUrgent = async (theme) => {
+    try {
+      const cur = await getDraftState();
+      await saveDraftSchedule({ ...cur.schedule, keywords: (cur.schedule.keywords || []).filter((k) => !(k.urgent && k.theme === theme)) }, false);
+      load();
+    } catch (e) { setMsg(`取り消せませんでした：${e.message}`); }
+  };
+  const patchSlot = (id, patch) => { dirtyRef.current = true; setSlots((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x))); };
   const save = async () => {
     const loaded = slotsOf(sch);
     let cur = null;
@@ -72,7 +112,7 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
     let kept = 0;
     const next = slots.map((x) => {
       const before = loaded.find((y) => y.id === x.id)?.keywords || [];
-      const keywords = textToKeywords(texts[x.id], before);
+      const keywords = [...before.filter((k) => k.urgent), ...textToKeywords(texts[x.id], before).filter((k) => !before.some((b) => b.urgent && b.theme === k.theme))];
       // この画面を開いたあとに、ほかの場所（遠隔予約・候補からの予約・別のタブ）で追加された予約は消さずに残し、
       // 自動生成で作り終えた（予約から外れた）テーマは古い一覧から戻さない
       const onServerList = curSlots?.find((y) => y.id === x.id)?.keywords;
@@ -186,10 +226,25 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
       </div>
       {open && (
         <>
-          {drafts.map((d) => (
+          {urgentList.length > 0 && (
+            <div className="flex flex-col gap-0.5 text-[11px] px-2 py-1 rounded" style={{ border: `1px dashed ${C.teal}`, color: C.textMuted }}>
+              <div style={{ color: C.teal, fontWeight: 700 }}>「すぐ作成」の予約（上から順に裏で作ります。できたらこの欄のいちばん上に出ます）</div>
+              {urgentList.map((k, i) => {
+                const making = status?.state === "running" && String(status.step || "").startsWith(k.theme.slice(0, 30));
+                return (
+                  <div key={k.theme} className="flex items-center gap-2">
+                    <span>{i + 1}. {k.mode === "keyword" ? "用語：" : ""}{k.theme}</span>
+                    <span style={{ color: making ? C.amber : C.textDim ?? C.textMuted }}>{making ? `作成中（${String(status.step).split("：").slice(1).join("：") || "準備中"}）` : status?.state === "running" ? "順番待ち" : "開始待ち（10分ごとの予約チェックで始まります）"}</span>
+                    {!making && <button onClick={() => cancelUrgent(k.theme)} className="text-[10px] px-1.5 rounded" style={btn}>取り消す</button>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {drafts.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map((d) => (
             <div key={d.id} className="flex items-center gap-2 text-xs">
               <div className="flex-1 min-w-0">
-                <div className="truncate">{d.title}</div>
+                <div className="truncate">{newIds.includes(d.id) && <span className="text-[10px] px-1.5 mr-1 rounded" style={{ background: C.amber + "33", color: C.amber }}>NEW</span>}{d.title}</div>
                 <div className="truncate text-[10px]" style={{ color: C.textMuted }}>{d.mode === "keyword" ? "用語" : "ニュース"}「{d.theme}」・{d.scenes}場面・{fmt(d.createdAt)}{d.source === "reserved" ? "・予約" : ""}</div>
               </div>
               <button onClick={() => openDraft(d)} disabled={disabled || busy} className="text-[11px] px-2 py-1 rounded" style={{ ...btn, opacity: disabled || busy ? 0.5 : 1 }}>開く</button>
@@ -251,8 +306,8 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
                     })}
                     <span className="text-[10px]" style={{ color: C.textDim ?? C.textMuted }}>{(x.genres || []).length ? "選んだジャンルから1本ずつ、順番をシャッフルして選びます" : "未選択＝全ジャンルからシャッフルで選びます"}（予約テーマ・続編が先）</span>
                   </div>
-                  <div className="text-[11px]" style={{ color: C.textMuted }}>予約テーマ（キーワード。1行に1つ。先に使います。用語解説は「用語：NISA」、扱ってほしい点は「 ｜ 」の後ろに）。足りない分は、{si === 0 ? "直近の話題のニュース" : "その日に報道された最新のニュースを優先して"}自動で選びます。{si === 0 ? "「すぐ作成」「明日の朝に予約」の予約もここに入ります。" : ""}</div>
-                  <textarea value={texts[x.id] ?? ""} onChange={(e) => setTexts((t) => ({ ...t, [x.id]: e.target.value }))} rows={2} className="px-2 py-1 text-xs" style={field} placeholder={si === 0 ? "例：日銀の金融政策決定会合\n用語：インフレ ｜ 物価と金利の関係を中心に" : "例：今日の東京株式市場の動き"} />
+                  <div className="text-[11px]" style={{ color: C.textMuted }}>予約テーマ（キーワード。1行に1つ。先に使います。用語解説は「用語：NISA」、扱ってほしい点は「 ｜ 」の後ろに）。足りない分は、{si === 0 ? "直近の話題のニュース" : "その日に報道された最新のニュースを優先して"}自動で選びます。{si === 0 ? "「明日の朝に予約」の予約もここに入ります（「すぐ作成」の予約は上の一覧に出ます）。" : ""}</div>
+                  <textarea value={texts[x.id] ?? ""} onChange={(e) => { dirtyRef.current = true; setTexts((t) => ({ ...t, [x.id]: e.target.value })); }} rows={2} className="px-2 py-1 text-xs" style={field} placeholder={si === 0 ? "例：日銀の金融政策決定会合\n用語：インフレ ｜ 物価と金利の関係を中心に" : "例：今日の東京株式市場の動き"} />
                 </div>
               ))}
               <div className="flex items-center gap-2">

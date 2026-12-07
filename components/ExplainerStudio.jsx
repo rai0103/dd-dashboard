@@ -2602,6 +2602,14 @@ export default function ExplainerStudio() {
             }
           }
           await saveDraftStatus(status).catch(() => {});
+          // 「すぐ作成」の実行中にあとから追加された「すぐ作成」の予約も、この実行の続きで順番に作る（次の予約チェックを待たない）
+          if (urgentOnly) {
+            const cur = await getDraftState().catch(() => null);
+            for (const k of cur?.schedule?.keywords || []) {
+              if (!k.urgent || queue.some((x) => x.theme === k.theme) || status.results.some((r) => r.theme === k.theme)) continue;
+              queue.push({ ...k, source: "reserved" });
+            }
+          }
         }
         clearInterval(ticker);
         if (leaving) return;
