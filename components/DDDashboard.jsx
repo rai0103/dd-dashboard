@@ -32,7 +32,7 @@ import { decodeCp932, parseTradeCsv, mergeTrades, computeRealizedEvents, aggrega
 import { OWNER_RAKUTEN_SAKI, OWNER_RAKUTEN_SHIN, OWNER_MOOMOO, OWNER_OPTIONS, RAKUTEN_OWNERS, migrateHoldingsOwners, migrateAsOfKeys, detectRakutenOwnerFromFileName, ownerDisplayLabel } from "@/lib/owners";
 import { BROKERS, brokerByKey, extractionToPreviewRows, previewRowsToHoldings, replaceBrokerHoldings, aggregateLabelsReplacedByBrokers, rowValue, reconcileWithAccountTotal, isPlausibleBrokerRate, guessBrokerRank, reconciliationTarget, sectionChecks, buildBrokerSummary, profitChecks, appendHoldingSnapshot, holdingChanges } from "@/lib/brokerImport";
 import { importUserPrices, applyApiGold, applyApiSoxl, resetPriceField, goldHistoryFetchStart } from "@/lib/priceSeries";
-import { buildStatsTable, computeMddHoldProbability, depthBucketIndex, DEPTH_BUCKETS, LOW_SAMPLE_N, PROGRESSION_LEVELS, PACE_TIER_LABEL } from "@/lib/bottomScore";
+import { buildStatsTable, computeMddHoldProbability, depthBucketIndex, DEPTH_BUCKETS, LOW_SAMPLE_N, PROGRESSION_LEVELS, PACE_TIER_LABEL, countRsiBreaks } from "@/lib/bottomScore";
 import { computeYearForecast, yearForecastTrajectory, yearEndProjectionPath, computeNextYearForecast, computeQqqSpxCorrelation, buildAnnualReturns, presidentialCycleAverage, seasonalMonthlyAverages } from "@/lib/yearForecast";
 import { buildQqqEquivalentSeries, parseNdxPreQqqCsv } from "@/lib/qqqSynthetic";
 import { buildSoxlEquivalentSeries, parseSoxlPreListingCsv } from "@/lib/soxlSynthetic";
@@ -6948,7 +6948,7 @@ function BottomScorePanelBody({ bottom, FULL, instrumentLabel = "VOO", onOpen, l
             <HoldSplitLine tier={h.tier} large={large} />
           </div>
           <div className="text-[10px] text-center leading-snug" style={{ color: C.textDim }}>条件：{h.tier.label}（n={h.tier.n}）<LowSampleBadge n={h.tier.n} /></div>
-          {h.rsiAtTrough != null && <div className="text-[10px] text-center leading-snug" style={{ color: C.textDim }}>RSI(14)：最新 <span style={{ color: rsiColor(h.rsiNow) }}>{h.rsiNow ?? "—"}</span>・底値の日 <span style={{ color: rsiColor(h.rsiAtTrough) }}>{h.rsiAtTrough}</span></div>}
+          {h.rsiAtTrough != null && <div className="text-[10px] text-center leading-snug" style={{ color: C.textDim }}>RSI(14)：最新 <span style={{ color: rsiColor(h.rsiNow) }}>{h.rsiNow ?? "—"}</span>・底値の日 <span style={{ color: rsiColor(h.rsiAtTrough) }}>{h.rsiAtTrough}</span>・30割れ {h.rsiBreaks > 0 ? `${h.rsiBreaks}回目` : "なし"}</div>}
         </div>
       ) : (
         <div className="flex-1 flex items-center justify-center text-[11px] text-center px-3" style={{ color: C.textDim }}>{h.reason}</div>
@@ -7055,7 +7055,10 @@ const BOTTOM_CASE_SORT_COLS = {
   days: { label: "日数", get: (s) => (s.held ? s.days_to_ath : s.days_to_break) },
   finalMdd: { label: "局面の最終MDD", get: (s) => s.final_mdd },
   rsi: { label: "底値の日のRSI", get: (s, h) => h?.rsi?.[s.trough_idx] ?? -1 },
+  rsiBreaks: { label: "RSI30割れ", get: (s, h) => sampleRsiBreaks(s, h) },
 };
+// 過去事例の、DD開始（直前ATHの翌日）からその時点までにRSIが30を割った回数
+const sampleRsiBreaks = (s, h) => (h?.rsiBreakCum ? countRsiBreaks(h.rsiBreakCum, s.pre_ath_idx + 1, s.sample_idx) : -1);
 // RSI(14)の値の色（30以下＝売られすぎ：teal、70以上＝買われすぎ：rust）
 const rsiColor = (v) => (v == null ? C.textDim : v <= 30 ? C.teal : v >= 70 ? C.rust : C.text);
 function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGapStats = null, currentQqqDD = null }) {
@@ -7096,6 +7099,7 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
                   ["下落幅の戻し率", `${(h.state.recovery_ratio * 100).toFixed(1)}%`],
                   ["底値からの経過", `${h.state.days_since_trough}営業日（ATHから${h.state.days_since_ath}営業日）`],
                   ["RSI(14)", `最新 ${h.rsiNow ?? "—"}・底値の日 ${h.rsiAtTrough ?? "—"}${h.rsiBand ? `（${h.rsiBand.label}）` : ""}`],
+                  ["RSI30割れ", h.rsiBreaks > 0 ? `DD開始後${h.rsiBreaks}回目${h.rsiNow != null && h.rsiNow < 30 ? "（いま30割れ中）" : "（いまは30以上）"}` : "DD開始後まだ30を割っていない"],
                   h.nextLevelProgression && ["下落速度", `開始から${h.nextLevelProgression.daysElapsed}営業日で${h.nextLevelProgression.from}%到達（過去の中央値${h.nextLevelProgression.cutMedian ?? "—"}日・${PACE_TIER_LABEL[h.nextLevelProgression.paceTier]}）`],
                   h.recoveryPaceInfo && ["回復速度", `底値から${h.recoveryPaceInfo.daysElapsed}営業日で節目${h.recoveryPaceInfo.fromLevel}%から回復中（過去の中央値${h.recoveryPaceInfo.cutMedian ?? "—"}日・${PACE_TIER_LABEL[h.recoveryPaceInfo.paceTier]}）`],
                 ].filter(Boolean).map(([k, v]) => (
@@ -7127,12 +7131,13 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
           <div>
             {sectionTitle("採用条件に当てはまった過去事例", `（見出しクリックで並べ替え・${h.tier.n}件）`)}
             <div className="overflow-auto" style={{ maxHeight: 280 }}><table className="w-full text-xs mono"><thead><tr style={{ color: C.textDim }}>
-              {caseSortTh("preAth")}{caseSortTh("troughDate")}{caseSortTh("mdd")}{caseSortTh("rsi")}{caseSortTh("result")}{caseSortTh("days")}{caseSortTh("finalMdd")}
+              {caseSortTh("preAth")}{caseSortTh("troughDate")}{caseSortTh("mdd")}{caseSortTh("rsi")}{caseSortTh("rsiBreaks")}{caseSortTh("result")}{caseSortTh("days")}{caseSortTh("finalMdd")}
             </tr></thead>
               <tbody>{sortedCases.map((s) => (
                 <tr key={`${s.trough_idx}-${s.sample_idx}`} style={{ borderTop: `1px solid ${C.borderSoft}` }}>
                   <td className={td}>{fmtIdxDate(FULL, s.pre_ath_idx)}</td><td className={td}>{fmtIdxDate(FULL, s.trough_idx)}</td><td className={td}>{s.mdd.toFixed(2)}%</td>
                   <td className={td} style={{ color: rsiColor(h.rsi?.[s.trough_idx]) }}>{h.rsi?.[s.trough_idx] ?? "—"}</td>
+                  <td className={td}>{(() => { const n = sampleRsiBreaks(s, h); return n < 0 ? "—" : n === 0 ? "なし" : `${n}回目`; })()}</td>
                   <td className={td} style={{ color: s.held ? C.teal : C.rust }}>{s.held ? "底値確定→ATH更新" : "底割れ"}</td>
                   <td className={td}>{s.held ? `${s.days_to_ath}日でATH` : `${s.days_to_break}日で割れ`}</td>
                   <td className={td} style={{ color: depthColor(s.final_mdd) }}>{s.final_mdd.toFixed(1)}%</td>

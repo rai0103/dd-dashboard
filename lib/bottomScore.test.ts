@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   detectEpisodes, countFakeRalliesInRange, isCleanRecovery, computeDepthStats, computeLevelProgression,
   computeReboundProgression, computeLevelTransitionDays, buildStatsTable, deriveCurrentState, depthBucketIndex,
-  collectHoldSamples, computeMddHoldProbability, rsiSeries, rsiBandOf, collectRecoverySamples, computeRecoveryMatrix,
+  collectHoldSamples, computeMddHoldProbability, rsiSeries, rsiBandOf, rsiBreakCum, countRsiBreaks, rsiBreaksLabel, collectRecoverySamples, computeRecoveryMatrix,
   collectCrashOccurrences, computeCrashFrequency, CRASH_RISK_THRESHOLDS,
   computeLevelProgressionByPace, collectRecoveryPaceSamples, computeRecoveryMatrixByPace, paceTierOf,
 } from "./bottomScore.ts";
@@ -154,7 +154,7 @@ test("SP500全履歴: 統計テーブルが全データから算出され、日�
   const h3 = computeMddHoldProbability(prices3, stats3);
   assert.equal(h3.applicable, true);
   if (h3.applicable) {
-    assert.equal(h3.tiers.length, h3.rsiBand ? 4 : 3); // 底値のRSIが計算できるときは、RSIの条件も加わる
+    assert.equal(h3.tiers.length, 3 + (h3.rsiBand ? 1 : 0) + (h3.rsiNow != null ? 1 : 0)); // RSIが計算できるときは、RSIの条件（底値のRSI・30割れの回数）も加わる
     assert.ok(h3.tier.n > 0 && h3.tier.pHold! + h3.tier.pBreak! === 100);
     assert.equal(h3.tier.held + h3.tier.broke, h3.tier.n);
     assert.equal(h3.breakDistribution.reduce((s, b) => s + b.count, 0), h3.tier.broke);
@@ -347,4 +347,13 @@ test("RSI：底値の日のRSIの区分で絞り込む（区分の外の底値�
   assert.equal(rsiBandOf(rsi[tr])!.key, "le30");
   assert.equal(collectHoldSamples(prices, { mddUpper: -5, mddLower: -20, minRecovery: 0.3, minDaysSinceTrough: 0, troughRsiMin: -Infinity, troughRsiMax: 30 }).length, all.length);
   assert.equal(collectHoldSamples(prices, { mddUpper: -5, mddLower: -20, minRecovery: 0.3, minDaysSinceTrough: 0, troughRsiMin: 40, troughRsiMax: Infinity }).length, 0);
+});
+
+test("RSI30割れの回数：30以上→30未満を1回と数える。区間の回数・ラベル", () => {
+  const rsi = [null, 45, 29, 25, 31, 28, 35, 29.9, 30, 20];
+  const cum = rsiBreakCum(rsi);
+  assert.deepEqual(cum, [0, 0, 1, 1, 1, 2, 2, 3, 3, 4]);
+  assert.equal(countRsiBreaks(cum, 3, 9), 3); // 3日目〜：28（5日目）・29.9（7日目）・20（9日目）
+  assert.equal(countRsiBreaks(cum, 2, 2), 1);
+  assert.equal(rsiBreaksLabel(0), "RSI30割れなし"); assert.equal(rsiBreaksLabel(2), "RSI30割れ2回目"); assert.equal(rsiBreaksLabel(5), "RSI30割れ3回目以上");
 });

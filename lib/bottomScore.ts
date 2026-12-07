@@ -299,12 +299,32 @@ export const RSI_BANDS: RsiBand[] = [
   { key: "30-40", label: "30超〜40", min: 30, max: 40 },
   { key: "gt40", label: "40超", min: 40, max: Infinity },
 ];
+/**
+ * RSIが30を割った回数の累計（30以上→30未満になった日を1回と数える）。cum[i]＝先頭からi日目までの回数。
+ * 区間[a, b]の回数は cum[b] − cum[a−1]（DD開始後何回目の30割れか、に使う）
+ */
+export const RSI_BREAK_LEVEL = 30;
+export function rsiBreakCum(rsi: (number | null)[], level = RSI_BREAK_LEVEL): number[] {
+  const out = new Array(rsi.length).fill(0);
+  for (let i = 0; i < rsi.length; i++) {
+    const v = rsi[i], prev = i > 0 ? rsi[i - 1] : null;
+    const brk = v != null && v < level && (prev == null || prev >= level) ? 1 : 0;
+    out[i] = (i > 0 ? out[i - 1] : 0) + brk;
+  }
+  return out;
+}
+export const countRsiBreaks = (cum: number[], from: number, to: number): number => (to < from ? 0 : cum[to] - (from > 0 ? cum[from - 1] : 0));
+/** 30割れの回数の区分（3回目以上はまとめる） */
+export const RSI_BREAKS_CAP = 3;
+export const rsiBreaksLabel = (n: number): string => (n <= 0 ? "RSI30割れなし" : n >= RSI_BREAKS_CAP ? `RSI30割れ${RSI_BREAKS_CAP}回目以上` : `RSI30割れ${n}回目`);
 export const rsiBandOf = (v: number | null | undefined): RsiBand | null => (v == null || !Number.isFinite(v) ? null : RSI_BANDS.find((b) => v > b.min && v <= b.max) ?? null);
 
 export type HoldCondition = {
   mddUpper: number; mddLower: number; minRecovery: number; minDaysSinceTrough: number;
   /** 底値の日のRSI(14)の範囲（troughRsiMin < RSI <= troughRsiMax）。指定したときだけ絞り込む */
   troughRsiMin?: number; troughRsiMax?: number;
+  /** DD開始からその日までにRSIが30を割った回数（RSI_BREAKS_CAP以上はまとめて同じ扱い）。指定したときだけ絞り込む */
+  rsiBreaks?: number;
 };
 export type HoldSample = {
   pre_ath_idx: number; trough_idx: number; sample_idx: number; resolve_idx: number;
@@ -319,8 +339,9 @@ export type HoldSample = {
 // 結果は、その底値を終値で割るのが先か（底割れ）、ATH更新が先か（底値確定）で判定する。
 export function collectHoldSamples(prices: number[], cond: HoldCondition, episodes?: Episode[], rsi?: (number | null)[]): HoldSample[] {
   const eps = (episodes ?? detectEpisodes(prices)).filter((e) => e.resolve_idx !== null);
-  const useRsi = cond.troughRsiMin != null || cond.troughRsiMax != null;
+  const useRsi = cond.troughRsiMin != null || cond.troughRsiMax != null || cond.rsiBreaks != null;
   const rs = useRsi ? (rsi ?? rsiSeries(prices)) : null;
+  const cum = cond.rsiBreaks != null && rs ? rsiBreakCum(rs) : null;
   const out: HoldSample[] = [];
   for (const e of eps) {
     const athP = prices[e.pre_ath_idx], end = e.resolve_idx!;
@@ -332,7 +353,8 @@ export function collectHoldSamples(prices: number[], cond: HoldCondition, episod
       if (mdd > cond.mddUpper || mdd <= cond.mddLower) continue;
       if (k - tr < cond.minDaysSinceTrough) continue;
       if ((prices[k] - prices[tr]) / (athP - prices[tr]) < cond.minRecovery) continue;
-      if (rs) { const v = rs[tr]; if (v == null || !(v > (cond.troughRsiMin ?? -Infinity) && v <= (cond.troughRsiMax ?? Infinity))) continue; }
+      if (rs && (cond.troughRsiMin != null || cond.troughRsiMax != null)) { const v = rs[tr]; if (v == null || !(v > (cond.troughRsiMin ?? -Infinity) && v <= (cond.troughRsiMax ?? Infinity))) continue; }
+      if (cum && Math.min(countRsiBreaks(cum, e.start_idx, k), RSI_BREAKS_CAP) !== Math.min(cond.rsiBreaks!, RSI_BREAKS_CAP)) continue;
       lastUsed = tr;
       let brk = -1;
       for (let j = k + 1; j < end; j++) if (prices[j] < prices[tr]) { brk = j; break; }
@@ -564,6 +586,8 @@ export type MddHoldResult = { applicable: false; reason: string } | {
   recoveryPaceInfo: { fromLevel: number; steps: number; daysElapsed: number; paceTier: PaceTier; cutMedian: number | null } | null;
   /** RSI(14)：最新日・現局面の底値の日の値と、その区分。過去事例の表示用に系列も返す */
   rsiNow: number | null; rsiAtTrough: number | null; rsiBand: RsiBand | null; rsi: (number | null)[];
+  /** DD開始後にRSIが30を割った回数（今が何回目の30割れか）と、回数の累計（過去事例の表示用） */
+  rsiBreaks: number; rsiBreakCum: number[];
 };
 
 function tierOf(label: string, cond: HoldCondition, prices: number[], episodes: Episode[], rsi?: (number | null)[]): HoldTier {
@@ -595,9 +619,13 @@ export function computeMddHoldProbability(prices: number[], stats: StatsTable, s
   const rsi = rsiSeries(prices);
   const rsiNow = rsi[prices.length - 1] ?? null, rsiAtTrough = rsi[state.trough_idx] ?? null;
   const band = rsiBandOf(rsiAtTrough);
+  const breakCum = rsiBreakCum(rsi);
+  const breaks = countRsiBreaks(breakCum, state.start_idx, prices.length - 1);
   const tiers = [
     tierOf(`MDD ${b.label}・戻し${rl}以上・底値から${dts}日以上`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: dts }, prices, stats.episodes),
     ...(band ? [tierOf(`MDD ${b.label}・戻し${rl}以上・底値のRSI ${band.label}`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0, troughRsiMin: band.min, troughRsiMax: band.max }, prices, stats.episodes, rsi)] : []),
+    // DD開始後、今が何回目のRSI30割れか（同じ回数だった過去の時点に絞る）
+    ...(rsiNow != null ? [tierOf(`MDD ${b.label}・戻し${rl}以上・DD開始後${rsiBreaksLabel(breaks)}`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0, rsiBreaks: breaks }, prices, stats.episodes, rsi)] : []),
     tierOf(`MDD ${b.label}・戻し${rl}以上`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0 }, prices, stats.episodes),
     tierOf(`MDD ${wide.upper}〜${wide.lower === -Infinity ? "" : wide.lower}%（隣接バケット含む）・戻し${rl}以上`, { mddUpper: wide.upper, mddLower: wide.lower, minRecovery: r, minDaysSinceTrough: 0 }, prices, stats.episodes),
   ];
@@ -667,7 +695,7 @@ export function computeMddHoldProbability(prices: number[], stats: StatsTable, s
     medianDaysToBreak: med(broken.map((s) => s.days_to_break!)),
     breakDistribution: DEPTH_BUCKETS.map((bk, i) => ({ label: bk.label, count: broken.filter((s) => depthBucketIndex(s.final_mdd) === i).length })),
     nextLevelProgression, recoveryPaceInfo,
-    rsiNow, rsiAtTrough, rsiBand: band, rsi,
+    rsiNow, rsiAtTrough, rsiBand: band, rsi, rsiBreaks: breaks, rsiBreakCum: breakCum,
   };
 }
 
