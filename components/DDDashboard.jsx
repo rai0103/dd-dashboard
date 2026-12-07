@@ -7969,7 +7969,7 @@ function PlanVsActualSection({ planSeries, yen }) {
   const diff = lastActual?.plan != null ? lastActual.actual - lastActual.plan : null;
   return (
     <div>
-      <div className="text-xs font-semibold mb-2">⑥ 将来の計画・実績{first && last ? `（${first.year}〜${last.year}年）` : ""}</div>
+      <div className="text-xs font-semibold mb-2">将来の計画・実績{first && last ? `（${first.year}〜${last.year}年）` : ""}</div>
       {points.length ? (
         <>
           <div className="flex items-center gap-3 mb-1 flex-wrap text-[10px]" style={{ color: C.textMuted }}>
@@ -8185,7 +8185,7 @@ function BeginnerTrialSection({ data, holdings, holdingsAsOf, brokerHoldingHisto
 
   return (
     <div>
-      <div className="text-xs font-semibold mb-2">⑦ 初心者トライアル（大和コネクト証券・2026年1月〜）</div>
+      <div className="text-xs font-semibold mb-2">初心者トライアル（大和コネクト証券・2026年1月〜）</div>
       <div className="text-[10px] mb-2" style={{ color: C.textDim }}>初期投資40万円・毎月5万円の積立（6月・12月はボーナスで各+20万円）／目標：評価額1,000万円</div>
       {points.length ? (
         <>
@@ -8456,7 +8456,7 @@ function TradeRankingSection({ history, onSave, onReset }) {
 
   return (
     <div>
-      <div className="text-xs font-semibold mb-2">⑧ トレード損益ランキング（楽天証券の取引履歴）</div>
+      <div className="text-xs font-semibold mb-2">トレード損益ランキング（楽天証券の取引履歴）</div>
       <div className="flex items-center gap-2 flex-wrap mb-2">
         <label className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded cursor-pointer" style={{ background: C.teal, color: C.bg, fontWeight: 700, opacity: busy ? 0.6 : 1 }}>
           <Upload size={13} /> 取引履歴CSVを選択（日本株・米国株・投資信託、複数可）
@@ -8693,12 +8693,12 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
             const active = back == null ? win.isFull : (win.startYear === s && win.endYear === last && !win.isFull);
             return <button key={label} onClick={() => updateRange({ start: s, end: null })} className="px-2 py-0.5 rounded" style={{ background: active ? C.teal : C.panel, color: active ? C.bg : C.textMuted, border: `1px solid ${active ? C.teal : C.borderSoft}`, cursor: "pointer", fontWeight: active ? 700 : 400 }}>{label}</button>;
           })}
-          {!win.isFull && win.baseDate && <span className="text-[10px]" style={{ color: C.textDim }}>起点 {fmtDateSlash(win.baseDate)}（={win.startYear}年の前年末）〜 {fmtDateSlash(win.endDate)}／①グラフ・暦年別リターン・②③に反映</span>}
+          {!win.isFull && win.baseDate && <span className="text-[10px]" style={{ color: C.textDim }}>起点 {fmtDateSlash(win.baseDate)}（={win.startYear}年の前年末）〜 {fmtDateSlash(win.endDate)}／サマリーのグラフ・暦年別リターン・自己資産の最大DD・ベンチマーク比較に反映</span>}
         </div>
       )}
 
       <div>
-        <div className="text-xs font-semibold mb-2">① サマリー</div>
+        <div className="text-xs font-semibold mb-2">サマリー</div>
         {data.totalMetrics ? (
           <div className="flex flex-col gap-4">
             <TotalMetricsCards tm={data.totalMetrics} />
@@ -8737,7 +8737,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
       </div>
 
       <div>
-        <div className="text-xs font-semibold mb-2">② 自己資産の最大DD分析{!win.isFull && `（${fmtDateSlash(win.baseDate)} 〜 ${fmtDateSlash(win.endDate)}）`}</div>
+        <div className="text-xs font-semibold mb-2">自己資産の最大DD分析{!win.isFull && `（${fmtDateSlash(win.baseDate)} 〜 ${fmtDateSlash(win.endDate)}）`}</div>
         {ownDD ? (
           <div className="mono text-xs" style={{ color: C.textMuted }}>
             現在DD: <b style={{ color: depthColor(ownDD.currentDD) }}>{ownDD.currentDD.toFixed(1)}%</b>（直近ATH {yen(ownDD.currentATH)}・{fmtDateSlash(ownDD.currentATHDate)}）
@@ -8747,7 +8747,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
       </div>
 
       <div>
-        <div className="text-xs font-semibold mb-2">③ ベンチマーク比較（{fmtDateSlash(startDateIso)} 〜 {fmtDateSlash(endDateIso)}）</div>
+        <div className="text-xs font-semibold mb-2">ベンチマーク比較（{fmtDateSlash(startDateIso)} 〜 {fmtDateSlash(endDateIso)}）</div>
         {spSim && spSim.points.length ? (
           <>
             <div className="flex items-center gap-3 mb-1 flex-wrap text-[10px]" style={{ color: C.textMuted }}>
@@ -8788,7 +8788,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
       </div>
 
       <div>
-        <div className="text-xs font-semibold mb-2">④ 口座別内訳（{accountLatest ? fmtDateSlash(accountLatest.date) : "—"} 時点）</div>
+        <div className="text-xs font-semibold mb-2">口座別内訳（{accountLatest ? fmtDateSlash(accountLatest.date) : "—"} 時点）</div>
         {accountPieData.length ? (
           <div className="flex items-center gap-4 flex-wrap">
             <div style={{ width: 140, height: 140 }}>
@@ -8803,7 +8803,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
       </div>
 
       <div>
-        <div className="text-xs font-semibold mb-2">⑤ FIREトライアル</div>
+        <div className="text-xs font-semibold mb-2">FIREトライアル</div>
         {fireChartData.length ? (
           <>
             <div className="mb-1.5"><FireTrialInfoPanel p={fireInfoPoint} yen={yen} hovering={fireHoverIdx != null} /></div>
