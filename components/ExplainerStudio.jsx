@@ -12,6 +12,7 @@ import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
 import LowPolyModal from "@/components/LowPolyModal";
 import { blurImage } from "@/lib/explainer/blur";
+import { lowPolyImage } from "@/lib/explainer/lowPoly";
 import ImageFitModal, { FitThumb } from "@/components/ImageFitModal";
 import SceneImagePicker from "@/components/SceneImagePicker";
 import WebImageSearchPanel from "@/components/WebImageSearchPanel";
@@ -1445,29 +1446,38 @@ export default function ExplainerStudio() {
     const idx = scenes.findIndex((s) => s.id === sc.id);
     if (idx >= 0) previewSceneAt(idx);
   };
-  // [背景のボカシ（すぐ）] 「ボカシ加工」の1回目は、拡大画面を開かずに背景全体を強さ10でぼかして付け替える。
-  // プレビューの再生（ナレーション・進行）は止めない。すでにぼかした背景なら、今までどおり拡大画面で範囲・強さを直す
+  // [今の画像・背景をすぐ加工] 拡大画面を開かずに、決まった強さでポリゴン風・ボカシにして付け替える。
+  // プレビューの再生（ナレーション・進行）は止めない。細かく直したいときは、各行の「ポリゴン風に加工」「ボカシを直す」から拡大画面で直す
   const QUICK_BLUR_STRENGTH = 10;
-  const [quickBlurBusyId, setQuickBlurBusyId] = useState(null);
+  const QUICK_POLY = { detail: 2000, edgeWeight: 0.5 };
+  const [quickBusy, setQuickBusy] = useState(""); // "<場面id>:<slot>:<tool>"＝加工中
   const isBlurredImage = (im) => !!im && (/ボカシ/.test(im.credit?.modified || "") || /^(?:ai-)?blur-/i.test(im.name || ""));
-  const quickBlurBg = async (sc) => {
-    const old = images.find((im) => im.id === sc.bgImageId);
-    if (!old) return;
-    const noDerivs = old.credit && /\bND\b|NoDerivs|改変禁止/i.test(`${old.credit.source || ""} ${old.credit.credit || ""}`);
-    if (isBlurredImage(old) || noDerivs) { setPolyTool("blur"); setBgPolyOpenId(sc.id); return; }
-    setQuickBlurBusyId(sc.id); setImgGenError("");
+  const quickProcess = async (sc, slot, tool) => {
+    const id = slot === "bg" ? sc.bgImageId : sc.imageId;
+    const old = images.find((im) => im.id === id);
+    if (!old || quickBusy) return;
+    if (old.credit && /\bND\b|NoDerivs|改変禁止/i.test(`${old.credit.source || ""} ${old.credit.credit || ""}`)) { setImgGenError("この画像は改変禁止（ND）のライセンスのため、加工できません。"); return; }
+    setQuickBusy(`${sc.id}:${slot}:${tool}`); setImgGenError("");
     try {
-      const blob = await blurImage(old.blob, { strength: QUICK_BLUR_STRENGTH });
-      const credit = old.credit ? { ...old.credit, modified: modifiedLabel("blur") } : undefined;
-      const file = new File([blob], `${/^ai-/i.test(old.name || "") ? "ai-" : ""}blur-bg-${sc.id}-${Date.now()}.png`, { type: blob.type || "image/png" });
+      const blob = tool === "blur" ? await blurImage(old.blob, { strength: QUICK_BLUR_STRENGTH }) : await lowPolyImage(old.blob, QUICK_POLY);
+      const mode = tool === "blur" ? "blur" : "local";
+      const credit = old.credit ? { ...old.credit, modified: modifiedLabel(mode) } : undefined;
+      const file = new File([blob], `${/^ai-/i.test(old.name || "") ? "ai-" : ""}${tool === "blur" ? "blur" : "poly"}-${slot === "bg" ? "bg-" : ""}${sc.id}-${Date.now()}.png`, { type: blob.type || "image/png" });
       const im = await saveImage(file, old.caption, credit);
       await refreshImages();
-      setScenes((list) => list.map((s) => (s.id === sc.id ? { ...s, bgImageId: im.id } : s)));
-      // 再生中でなければ、その場面を表示する（再生中は進行を止めない）
+      setScenes((list) => list.map((s) => (s.id === sc.id ? { ...s, [slot === "bg" ? "bgImageId" : "imageId"]: im.id } : s)));
+      // 再生中でなければ、その場面を表示する（再生中・準備中は進行を止めない）
       if (!isPlayingRef.current && !playPrep) { const idx = scenes.findIndex((s) => s.id === sc.id); if (idx >= 0) previewSceneAt(idx); }
-    } catch (e) { setImgGenError(`ボカシ加工に失敗しました：${errMsg(e)}`); }
-    finally { setQuickBlurBusyId(null); }
+    } catch (e) { setImgGenError(`${tool === "blur" ? "ボカシ" : "ポリゴン風"}の加工に失敗しました：${errMsg(e)}`); }
+    finally { setQuickBusy(""); }
   };
+  // 背景の行の「ボカシ加工」：1回目は強さ10ですぐぼかす。ぼかした背景なら、拡大画面で範囲・強さを直す
+  const quickBlurBg = (sc) => {
+    const old = images.find((im) => im.id === sc.bgImageId);
+    if (isBlurredImage(old)) { setPolyTool("blur"); setBgPolyOpenId(sc.id); return; }
+    quickProcess(sc, "bg", "blur");
+  };
+  const quickBlurBusyId = quickBusy.endsWith(":bg:blur") ? quickBusy.split(":")[0] : null;
   // [Web画像検索] スライドの人物・建物・地名などを通常の画像検索（Google・Bing）で探し、画面の撮影または貼り付けで取り込む。
   // 取り込んだら、そのまま加工（ポリゴン風／ボカシ）の画面へ進み、加工のあとはサイズ・位置の調整へ進む
   const [webOpenId, setWebOpenId] = useState(null);
@@ -3101,6 +3111,19 @@ export default function ExplainerStudio() {
                                   </button>
                                 ))}
                               </div>
+                              {(sc.imageId || sc.bgImageId) && (
+                                <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                                  <span style={{ color: C.textDim }}>現在の画像・背景を加工：</span>
+                                  {[["image", "画像", sc.imageId], ["bg", "背景", sc.bgImageId]].filter(([, , has]) => has && images.find((im) => im.id === has)).map(([slot, label]) => (
+                                    <span key={slot} className="flex items-center gap-1">
+                                      {[["poly", "ポリゴン", Sparkles, `${label}を、細かさ2000点・輪郭50%のポリゴン風にします（再生は止めません。細かく直すときは「${label === "画像" ? "画像・スライドの差し替え" : "背景の挿入"}」→「ポリゴン風に加工」）`], ["blur", "ぼかし", Droplets, `${label}の全体を強さ10でぼかします（再生は止めません。範囲・強さを直すときは「${label === "画像" ? "画像・スライドの差し替え" : "背景の挿入"}」→「ボカシ加工」）`]].map(([tool, tl, Icon, tip]) => {
+                                        const busy = quickBusy === `${sc.id}:${slot}:${tool}`;
+                                        return <button key={tool} onClick={() => quickProcess(sc, slot, tool)} disabled={!!quickBusy} title={tip} className="px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), opacity: quickBusy && !busy ? 0.5 : 1 }}><Icon size={10} />{busy ? `${label}を加工中…` : `${label}：${tl}`}</button>;
+                                      })}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                               {openSlotOf(sc) === "image" && (
                                 <div className="flex flex-col gap-1 p-1.5 rounded" style={{ background: C.panel, border: `1px solid ${C.borderSoft}` }}>
                                   {sc.imageId && (
@@ -3135,7 +3158,7 @@ export default function ExplainerStudio() {
                                       {imageEls[sc.bgImageId] && <span className="inline-block rounded overflow-hidden" style={{ width: 40, height: 24, border: `1px solid ${C.borderSoft}` }}><img src={imageEls[sc.bgImageId].src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /></span>}
                                       <button onClick={() => setBgFitOpenId(sc.id)} disabled={!imageEls[sc.bgImageId]} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), color: C.teal }} title="実際のスライドを重ねたプレビューで、背景の濃さ（透かし具合）・サイズ・位置を調整します"><Maximize2 size={10} />濃さ・位置を調整（{Math.round((sc.bgOpacity ?? defaultBgOpacity(fullLayout)) * 100)}%）</button>
                                       <button onClick={() => { setPolyTool("poly"); setBgPolyOpenId(sc.id); }} disabled={!images.find((im) => im.id === sc.bgImageId)} title="背景の画像を、三角形の面で塗り分けたポリゴン風の絵にします（濃さ・位置はそのまま）" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={btn()}><Sparkles size={10} />ポリゴン風に加工</button>
-                                      <button onClick={() => quickBlurBg(sc)} disabled={!images.find((im) => im.id === sc.bgImageId) || quickBlurBusyId === sc.id} title={isBlurredImage(images.find((im) => im.id === sc.bgImageId)) ? "ぼかした背景の範囲・強さを、拡大画面で直します（濃さ・位置はそのまま）" : "背景の全体を強さ10でぼかします（再生は止めません）。もう一度押すと、拡大画面で範囲・強さを直せます"} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), opacity: quickBlurBusyId === sc.id ? 0.5 : 1 }}><Droplets size={10} />{quickBlurBusyId === sc.id ? "ぼかし中…" : isBlurredImage(images.find((im) => im.id === sc.bgImageId)) ? "ボカシを直す" : "ボカシ加工"}</button>
+                                      <button onClick={() => quickBlurBg(sc)} disabled={!images.find((im) => im.id === sc.bgImageId) || !!quickBusy} title={isBlurredImage(images.find((im) => im.id === sc.bgImageId)) ? "ぼかした背景の範囲・強さを、拡大画面で直します（濃さ・位置はそのまま）" : "背景の全体を強さ10でぼかします（再生は止めません）。もう一度押すと、拡大画面で範囲・強さを直せます"} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ ...btn(), opacity: quickBlurBusyId === sc.id ? 0.5 : 1 }}><Droplets size={10} />{quickBlurBusyId === sc.id ? "ぼかし中…" : isBlurredImage(images.find((im) => im.id === sc.bgImageId)) ? "ボカシを直す" : "ボカシ加工"}</button>
                                       <button onClick={() => { patchScene(sc.id, { bgImageId: null, bgFit: undefined, bgOpacity: undefined }); const idx = scenes.findIndex((s) => s.id === sc.id); if (idx >= 0) previewSceneAt(idx); }} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5" style={btn()}><X size={10} />背景を外す</button>
                                     </div>
                                   )}
