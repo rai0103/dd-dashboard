@@ -6948,6 +6948,7 @@ function BottomScorePanelBody({ bottom, FULL, instrumentLabel = "VOO", onOpen, l
             <HoldSplitLine tier={h.tier} large={large} />
           </div>
           <div className="text-[10px] text-center leading-snug" style={{ color: C.textDim }}>条件：{h.tier.label}（n={h.tier.n}）<LowSampleBadge n={h.tier.n} /></div>
+          {h.rsiAtTrough != null && <div className="text-[10px] text-center leading-snug" style={{ color: C.textDim }}>RSI(14)：最新 <span style={{ color: rsiColor(h.rsiNow) }}>{h.rsiNow ?? "—"}</span>・底値の日 <span style={{ color: rsiColor(h.rsiAtTrough) }}>{h.rsiAtTrough}</span></div>}
         </div>
       ) : (
         <div className="flex-1 flex items-center justify-center text-[11px] text-center px-3" style={{ color: C.textDim }}>{h.reason}</div>
@@ -7053,7 +7054,10 @@ const BOTTOM_CASE_SORT_COLS = {
   result: { label: "結果", get: (s) => (s.held ? 1 : 0) },
   days: { label: "日数", get: (s) => (s.held ? s.days_to_ath : s.days_to_break) },
   finalMdd: { label: "局面の最終MDD", get: (s) => s.final_mdd },
+  rsi: { label: "底値の日のRSI", get: (s, h) => h?.rsi?.[s.trough_idx] ?? -1 },
 };
+// RSI(14)の値の色（30以下＝売られすぎ：teal、70以上＝買われすぎ：rust）
+const rsiColor = (v) => (v == null ? C.textDim : v <= 30 ? C.teal : v >= 70 ? C.rust : C.text);
 function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGapStats = null, currentQqqDD = null }) {
   const { stats, hold: h } = bottom;
   const th = "text-left font-normal py-1 px-2", td = "py-1 px-2";
@@ -7066,7 +7070,7 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
     if (!h.applicable) return [];
     const getter = BOTTOM_CASE_SORT_COLS[caseSort.key].get;
     const sign = caseSort.dir === "asc" ? 1 : -1;
-    return [...h.tier.samples].sort((a, b) => sign * (getter(a) - getter(b)));
+    return [...h.tier.samples].sort((a, b) => sign * (getter(a, h) - getter(b, h)));
   }, [h, caseSort]);
   const caseSortTh = (key) => {
     const col = BOTTOM_CASE_SORT_COLS[key];
@@ -7091,6 +7095,7 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
                   ["底値からの反発", `+${h.state.bounce_from_low_pct.toFixed(2)}%`],
                   ["下落幅の戻し率", `${(h.state.recovery_ratio * 100).toFixed(1)}%`],
                   ["底値からの経過", `${h.state.days_since_trough}営業日（ATHから${h.state.days_since_ath}営業日）`],
+                  ["RSI(14)", `最新 ${h.rsiNow ?? "—"}・底値の日 ${h.rsiAtTrough ?? "—"}${h.rsiBand ? `（${h.rsiBand.label}）` : ""}`],
                   h.nextLevelProgression && ["下落速度", `開始から${h.nextLevelProgression.daysElapsed}営業日で${h.nextLevelProgression.from}%到達（過去の中央値${h.nextLevelProgression.cutMedian ?? "—"}日・${PACE_TIER_LABEL[h.nextLevelProgression.paceTier]}）`],
                   h.recoveryPaceInfo && ["回復速度", `底値から${h.recoveryPaceInfo.daysElapsed}営業日で節目${h.recoveryPaceInfo.fromLevel}%から回復中（過去の中央値${h.recoveryPaceInfo.cutMedian ?? "—"}日・${PACE_TIER_LABEL[h.recoveryPaceInfo.paceTier]}）`],
                 ].filter(Boolean).map(([k, v]) => (
@@ -7122,11 +7127,12 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
           <div>
             {sectionTitle("採用条件に当てはまった過去事例", `（見出しクリックで並べ替え・${h.tier.n}件）`)}
             <div className="overflow-auto" style={{ maxHeight: 280 }}><table className="w-full text-xs mono"><thead><tr style={{ color: C.textDim }}>
-              {caseSortTh("preAth")}{caseSortTh("troughDate")}{caseSortTh("mdd")}{caseSortTh("result")}{caseSortTh("days")}{caseSortTh("finalMdd")}
+              {caseSortTh("preAth")}{caseSortTh("troughDate")}{caseSortTh("mdd")}{caseSortTh("rsi")}{caseSortTh("result")}{caseSortTh("days")}{caseSortTh("finalMdd")}
             </tr></thead>
               <tbody>{sortedCases.map((s) => (
                 <tr key={`${s.trough_idx}-${s.sample_idx}`} style={{ borderTop: `1px solid ${C.borderSoft}` }}>
                   <td className={td}>{fmtIdxDate(FULL, s.pre_ath_idx)}</td><td className={td}>{fmtIdxDate(FULL, s.trough_idx)}</td><td className={td}>{s.mdd.toFixed(2)}%</td>
+                  <td className={td} style={{ color: rsiColor(h.rsi?.[s.trough_idx]) }}>{h.rsi?.[s.trough_idx] ?? "—"}</td>
                   <td className={td} style={{ color: s.held ? C.teal : C.rust }}>{s.held ? "底値確定→ATH更新" : "底割れ"}</td>
                   <td className={td}>{s.held ? `${s.days_to_ath}日でATH` : `${s.days_to_break}日で割れ`}</td>
                   <td className={td} style={{ color: depthColor(s.final_mdd) }}>{s.final_mdd.toFixed(1)}%</td>

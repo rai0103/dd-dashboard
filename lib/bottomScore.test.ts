@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   detectEpisodes, countFakeRalliesInRange, isCleanRecovery, computeDepthStats, computeLevelProgression,
   computeReboundProgression, computeLevelTransitionDays, buildStatsTable, deriveCurrentState, depthBucketIndex,
-  collectHoldSamples, computeMddHoldProbability, collectRecoverySamples, computeRecoveryMatrix,
+  collectHoldSamples, computeMddHoldProbability, rsiSeries, rsiBandOf, collectRecoverySamples, computeRecoveryMatrix,
   collectCrashOccurrences, computeCrashFrequency, CRASH_RISK_THRESHOLDS,
   computeLevelProgressionByPace, collectRecoveryPaceSamples, computeRecoveryMatrixByPace, paceTierOf,
 } from "./bottomScore.ts";
@@ -154,7 +154,7 @@ test("SP500全履歴: 統計テーブルが全データから算出され、日�
   const h3 = computeMddHoldProbability(prices3, stats3);
   assert.equal(h3.applicable, true);
   if (h3.applicable) {
-    assert.equal(h3.tiers.length, 3);
+    assert.equal(h3.tiers.length, h3.rsiBand ? 4 : 3); // 底値のRSIが計算できるときは、RSIの条件も加わる
     assert.ok(h3.tier.n > 0 && h3.tier.pHold! + h3.tier.pBreak! === 100);
     assert.equal(h3.tier.held + h3.tier.broke, h3.tier.n);
     assert.equal(h3.breakDistribution.reduce((s, b) => s + b.count, 0), h3.tier.broke);
@@ -333,4 +333,18 @@ test("collectCrashOccurrences / computeCrashFrequency: 発生件数・発生日�
     }
     assert.equal(r.lastOccurrence, r.occurrences.length ? r.occurrences[r.occurrences.length - 1] : null);
   }
+});
+
+test("RSI：底値の日のRSIの区分で絞り込む（区分の外の底値は数えない）", () => {
+  // 下げ続けて底（RSIが低い）→ 戻してATH更新、の局面を2回
+  const leg = (from: number) => [...Array.from({ length: 20 }, (_, i) => from * (1 - 0.006 * (i + 1))), ...Array.from({ length: 30 }, (_, i) => from * (0.88 + 0.006 * (i + 1)))];
+  const prices = [...Array.from({ length: 20 }, (_, i) => 100 + i * 0.5), ...leg(109.5)];
+  const rsi = rsiSeries(prices);
+  const all = collectHoldSamples(prices, { mddUpper: -5, mddLower: -20, minRecovery: 0.3, minDaysSinceTrough: 0 });
+  assert.ok(all.length >= 1);
+  const tr = all[0].trough_idx;
+  assert.ok(rsi[tr]! <= 30, `底値のRSI ${rsi[tr]}`);
+  assert.equal(rsiBandOf(rsi[tr])!.key, "le30");
+  assert.equal(collectHoldSamples(prices, { mddUpper: -5, mddLower: -20, minRecovery: 0.3, minDaysSinceTrough: 0, troughRsiMin: -Infinity, troughRsiMax: 30 }).length, all.length);
+  assert.equal(collectHoldSamples(prices, { mddUpper: -5, mddLower: -20, minRecovery: 0.3, minDaysSinceTrough: 0, troughRsiMin: 40, troughRsiMax: Infinity }).length, 0);
 });
