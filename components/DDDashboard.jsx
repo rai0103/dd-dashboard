@@ -7130,9 +7130,21 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
 
           <div>
             {sectionTitle("採用条件に当てはまった過去事例", `（見出しクリックで並べ替え・${h.tier.n}件）`)}
-            <div className="overflow-auto" style={{ maxHeight: 280 }}><table className="w-full text-xs mono"><thead><tr style={{ color: C.textDim }}>
+            <div className="overflow-auto" style={{ maxHeight: 320 }}><table className="w-full text-xs mono"><thead style={{ position: "sticky", top: 0, zIndex: 1, background: C.panel }}><tr style={{ color: C.textDim }}>
               {caseSortTh("preAth")}{caseSortTh("troughDate")}{caseSortTh("mdd")}{caseSortTh("rsi")}{caseSortTh("rsiBreaks")}{caseSortTh("result")}{caseSortTh("days")}{caseSortTh("finalMdd")}
-            </tr></thead>
+            </tr>
+              {/* 今回の状況（過去事例と同じ並び。スクロールしても見出しの下に残る） */}
+              <tr style={{ background: `${C.amber}1f`, borderTop: `1px solid ${C.amber}`, borderBottom: `1px solid ${C.amber}` }} title="今回の状況（過去事例と同じ並び）">
+                <td className={td} style={{ color: C.amber, fontWeight: 700 }}>今回 {fmtIdxDate(FULL, h.state.pre_ath_idx)}</td>
+                <td className={td}>{fmtIdxDate(FULL, h.state.trough_idx)}</td>
+                <td className={td}>{h.state.mdd.toFixed(2)}%</td>
+                <td className={td} style={{ color: rsiColor(h.rsiAtTrough) }}>{h.rsiAtTrough ?? "—"}</td>
+                <td className={td}>{h.rsiBreaks > 0 ? `${h.rsiBreaks}回目` : "なし"}</td>
+                <td className={td} style={{ color: C.amber }}>判定中（底値{h.tier.pHold ?? "—"}%で確定）</td>
+                <td className={td}>底値から{h.state.days_since_trough}日</td>
+                <td className={td} style={{ color: depthColor(h.state.latest_dd) }}>最新DD {h.state.latest_dd.toFixed(1)}%</td>
+              </tr>
+            </thead>
               <tbody>{sortedCases.map((s) => (
                 <tr key={`${s.trough_idx}-${s.sample_idx}`} style={{ borderTop: `1px solid ${C.borderSoft}` }}>
                   <td className={td}>{fmtIdxDate(FULL, s.pre_ath_idx)}</td><td className={td}>{fmtIdxDate(FULL, s.trough_idx)}</td><td className={td}>{s.mdd.toFixed(2)}%</td>
