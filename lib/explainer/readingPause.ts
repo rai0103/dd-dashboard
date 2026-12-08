@@ -24,7 +24,11 @@ function breakable(run: string): boolean {
  * 漢字などの読みは1文字あたり1文字以上になるので、その分だけ先から探す（読みの途中の同じ字に誤って合わせないため）。
  */
 export function pauseCandidates(reading: string, narration: string): number[] {
-  const out: number[] = [];
+  return pauseCandidatesDetailed(reading, narration).map((c) => c.pos);
+}
+type Cand = { pos: number; run: string; nextText: string };
+function pauseCandidatesDetailed(reading: string, narration: string): Cand[] {
+  const out: Cand[] = [];
   const n = String(narration || '');
   const r = String(reading || '');
   let ptr = 0, i = 0;
@@ -42,22 +46,41 @@ export function pauseCandidates(reading: string, narration: string): number[] {
     ptr = at + run.length;
     const next = n[k];
     // 並びのあとに漢字・カタカナ・数字・英字が続き（句読点・文末ではない）、区切ってよい語尾なら候補
-    if (next && !PUNCT.test(next) && breakable(run)) out.push(ptr);
+    if (next && !PUNCT.test(next) && breakable(run)) out.push({ pos: ptr, run, nextText: n.slice(k, k + 3) });
     i = k;
   }
   return out;
 }
 
+/** 原則として必ず区切る接続の助詞（「は（わ）」「が」「を」「に」「と」「で」「も」「へ」「から」「ので」「けど」） */
+const ALWAYS_END = ['は', 'が', 'を', 'に', 'と', 'で', 'も', 'へ', 'から', 'ので', 'けど'];
+/** 区切ると不自然になる続き方（「と思う」「に対して」など、助詞と後ろの語のつながりが強いもの） */
+const KEEP_AFTER: Record<string, RegExp> = {
+  'と': /^(思|考|言|呼|述|話|感|見ら|され|な[るり])/,
+  'に': /^(対|関|基|沿|伴|向け|応じ|よ|わた|際|当た)/,
+  'を': /^(通じ|めぐ|巡|含|除)/,
+};
+function alwaysBreak(c: Cand): boolean {
+  const end = ALWAYS_END.find((e) => c.run.endsWith(e));
+  if (!end) return false;
+  const keep = KEEP_AFTER[end];
+  return !(keep && keep.test(c.nextText));
+}
+
 /**
- * 読み上げ文の、句読点で区切られたまとまりが maxLen 文字を超えるとき、候補の位置に「、」を足す。
+ * 読み上げ文に「、」を足す：
+ *  ・接続の助詞（は・が・を・に・と・で・も・へ・から 等）のあとに漢字などが続くところは、原則として区切る（短すぎるまとまりは除く）
+ *  ・それ以外の候補は、句読点で区切られたまとまりが maxLen 文字を超えるときだけ区切る
  * まとまりの頭からの長さが target 文字以上になった最初の候補で区切る（区切ったあとの残りが minRest 文字未満なら区切らない）。
  */
 export function addTtsPauses(reading: string, narration: string, opts: { maxLen?: number; target?: number; minRest?: number } = {}): string {
   const { maxLen = 16, target = 7, minRest = 5 } = opts;
   const r = String(reading || '');
   if (!r) return r;
-  const cands = new Set(pauseCandidates(r, narration));
-  if (!cands.size) return r;
+  const detail = pauseCandidatesDetailed(r, narration);
+  if (!detail.length) return r;
+  const cands = new Set(detail.map((c) => c.pos));
+  const always = new Set(detail.filter(alwaysBreak).map((c) => c.pos));
   const segEndFrom = (from: number) => { let e = from; while (e < r.length && !PUNCT.test(r[e])) e++; return e; };
   let out = '';
   let segStart = 0, segEnd = segEndFrom(0);
@@ -66,7 +89,10 @@ export function addTtsPauses(reading: string, narration: string, opts: { maxLen?
     out += c;
     if (PUNCT.test(c)) { segStart = p + 1; segEnd = segEndFrom(p + 1); continue; }
     const pos = p + 1; // この文字の直後
-    if (!cands.has(pos) || segEnd - segStart <= maxLen) continue;
+    if (!cands.has(pos)) continue;
+    // 接続の助詞のあと：まとまりの頭から2文字以上・残りが3文字以上あれば、長さに関係なく区切る
+    if (always.has(pos) && pos - segStart >= 2 && segEnd - pos >= 3) { out += '、'; segStart = pos; continue; }
+    if (segEnd - segStart <= maxLen) continue;
     if (pos - segStart >= target && segEnd - pos >= minRest) { out += '、'; segStart = pos; }
   }
   return out;

@@ -165,6 +165,14 @@ function GenProgressPanel({ step, done, total, elapsedSec, onAbort }) {
 // p=1（場面の最後まで進んだ状態）で描くことで、アニメーションの途中状態ではない完成形を見せる。
 // 表紙（タイトル）・章の扉に画像を付けたときは、スライドはそのままで背景に薄く敷く。それ以外は画像の場面にする
 const BACKDROP_KINDS = ["title", "chapter"];
+/** 声の一覧から、保存した声に当たるものを探す（AivisSpeechの声は名前の表記が違ってもスタイルIDが同じなら同じ声） */
+function resolveVoiceIn(list, v) {
+  if (!v || list.includes(v)) return v;
+  const m = /^aivis:(\d+):/.exec(v);
+  if (m) { const hit = list.find((x) => x.startsWith(`aivis:${m[1]}:`)); if (hit) return hit; }
+  return v;
+}
+const voiceLabel = (v) => String(v || "").replace(/^aivis:\d+:/, "Aivis：").replace(/^google:ja-JP-/, "Google：").replace(/^(sapi|oc):/, "");
 /** 書き出しのキャンセル（録画・保存を途中でやめた） */
 const EXPORT_CANCELLED = () => Object.assign(new Error("書き出しをキャンセルしました"), { code: "EXPORT_CANCELLED" });
 function SceneThumbCanvas({ sc, portrait, full = false, light = false, image = null, bg = null }) {
@@ -1741,8 +1749,13 @@ export default function ExplainerStudio() {
   const mixer = () => (mixerRef.current ??= new AudioMixer());
   const [voices, setVoices] = useState([]);
   const [voicesLoaded, setVoicesLoaded] = useState(false);
-  const [voiceIndex, setVoiceIndexState] = useState(() => { try { return localStorage.getItem("video-voice-v1") || ""; } catch (e) { return ""; } });
-  const setVoiceIndex = (v) => { setVoiceIndexState(v); try { localStorage.setItem("video-voice-v1", v); } catch (e) { /* ignore */ } };
+  // 声：preferredVoice＝選んだ声（保存する）／voiceIndex＝いま実際に使う声。
+  // 再起動の直後はAivisSpeech等の起動が遅く、選んだ声がまだ一覧に無いことがある。そのあいだは一時的にほかの声で鳴らすが、
+  // 選んだ声（保存）は書き換えない（以前はここで上書きして、登録した声が消えたように見えていた）。一覧に出たら自動で戻す
+  const [preferredVoice, setPreferredVoice] = useState(() => { try { return localStorage.getItem("video-voice-v1") || ""; } catch (e) { return ""; } });
+  const [voiceIndex, setVoiceIndexState] = useState(preferredVoice);
+  const setVoiceIndex = (v) => { setVoiceIndexState(v); setPreferredVoice(v); try { localStorage.setItem("video-voice-v1", v); } catch (e) { /* ignore */ } };
+  const setVoiceTemp = (v) => setVoiceIndexState(v); // 一時的に使う声（保存しない）
   const [voiceNote, setVoiceNote] = useState("");
   const [sliderLocks, setSliderLocks] = useState(loadSliderLocks);
   const toggleSliderLock = (key, value) => setSliderLocks((prev) => { const nx = { ...prev, [key]: { locked: !prev[key]?.locked, value } }; saveSliderLocks(nx); return nx; });
@@ -1756,7 +1769,9 @@ export default function ExplainerStudio() {
     setVoicesRefreshing(true);
     const serverVoices = await mixer().listServerVoices().catch(() => []);
     const aivisVoices = await listAivisVoices(4000).catch(() => []);
-    setVoices([...serverVoices, ...aivisVoices]); setVoicesLoaded(true); setVoicesRefreshing(false);
+    const all = [...serverVoices, ...aivisVoices];
+    setVoices(all); setVoicesLoaded(true); setVoicesRefreshing(false);
+    voicesRef.current = all;
     return aivisVoices.length > 0;
   };
   useEffect(() => {
@@ -1777,9 +1792,32 @@ export default function ExplainerStudio() {
   const avatarGender = avatarObj && curAvatar ? curAvatar.gender : "male";
   const voiceChoices = useMemo(() => voices.filter((v) => { const g = voiceGender(v); return g === null || g === avatarGender; }), [voices, avatarGender]);
   const nonAivisVoiceChoices = useMemo(() => voiceChoices.filter((v) => !isAivisVoice(v)), [voiceChoices]);
-  useEffect(() => { if (voiceChoices.length > 0 && !voiceChoices.includes(voiceIndex)) setVoiceIndex(voiceChoices[0]); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [voiceChoices, voiceIndex]);
+  // 選んだ声が一覧にあればそれを使い、まだ無ければ（AivisSpeechの起動待ちなど）一時的に一覧の最初の声を使う（選んだ声は保存したまま）
+  useEffect(() => {
+    const want = resolveVoiceIn(voiceChoices, preferredVoice);
+    if (want && voiceChoices.includes(want)) { if (voiceIndex !== want) setVoiceTemp(want); }
+    else if (voiceChoices.length > 0 && !voiceChoices.includes(voiceIndex)) setVoiceTemp(voiceChoices[0]);
+    /* eslint-disable-next-line react-hooks/exhaustive-deps */
+  }, [voiceChoices, voiceIndex, preferredVoice]);
   const [voicePresets, setVoicePresets] = useState(loadVoicePresets);
-  const [activePresetId, setActivePresetId] = useState(null);
+  // 登録した声（★）を選んでいるかも保存し、次に開いたときも同じ登録した声・速さ・高さに戻す
+  const [activePresetId, setActivePresetIdState] = useState(() => { try { const id = localStorage.getItem("video-voice-preset-active-v1") || null; return id && loadVoicePresets().some((p) => p.id === id) ? id : null; } catch (e) { return null; } });
+  const setActivePresetId = (id) => { setActivePresetIdState(id); try { if (id) localStorage.setItem("video-voice-preset-active-v1", id); else localStorage.removeItem("video-voice-preset-active-v1"); } catch (e) { /* ignore */ } };
+  useEffect(() => {
+    const p = activePresetId ? voicePresets.find((x) => x.id === activePresetId) : null;
+    if (!p) return;
+    if (p.voice && p.voice !== preferredVoice) setVoiceIndex(p.voice);
+    if (p.rate) setRate(p.rate);
+    if (p.pitch) setPitch(p.pitch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // 選んだ声が使えない（一時的にほかの声で鳴らしている）／Windows（Microsoft）の声しか無い
+  const isWindowsVoice = (v) => /^(sapi|oc):/.test(v || "");
+  const onlyWindowsVoices = voicesLoaded && voices.length > 0 && voices.every(isWindowsVoice);
+  const preferredMissing = voicesLoaded && !!preferredVoice && !voices.includes(resolveVoiceIn(voices, preferredVoice));
+  const voiceProblem = onlyWindowsVoices
+    ? `AivisSpeech・Googleの声に接続できず、Microsoftの声しか使えません${preferredMissing ? `（選んだ声「${voiceLabel(preferredVoice)}」が見つかりません）` : ""}。AivisSpeechを起動して（Googleの声は読み上げサーバーの設定を確認して）「声の一覧を更新」を押してください。このままでは動画の書き出しを止めます。`
+    : preferredMissing ? `選んだ声「${voiceLabel(preferredVoice)}」が今は使えないため、一時的に「${voiceLabel(voiceIndex)}」で鳴らしています（選んだ声は保存したままです）。AivisSpeechを起動して「声の一覧を更新」を押してください。このままでは動画の書き出しを止めます。` : "";
   const [presetName, setPresetName] = useState("");
   const savePresetsList = (list) => { setVoicePresets(list); saveVoicePresets(list); };
   const SAMPLE = "きょうは、にゅーすの、ぽいんとを、わかりやすく、かいせつします。";
@@ -1789,7 +1827,7 @@ export default function ExplainerStudio() {
       mixer().stopNarration();
       const fb = nonAivisVoiceChoices[0] ?? "";
       const { buffer, usedFallback } = await mixer().fetchNarrationBufferSmart(reading, r, voiceId, p, fb);
-      if (usedFallback) { setVoiceIndex(fb); setVoiceNote("AivisSpeechに接続できなかったため、既存の声に切り替えました。"); }
+      if (usedFallback) { setVoiceTemp(fb); setVoiceNote("AivisSpeechに接続できなかったため、一時的にほかの声で鳴らしています（選んだ声は保存したままです）。"); }
       if (buffer) mixer().playBufferAfter(buffer, 0);
     } catch (e) { alert(`音声合成に失敗しました（ローカルTTSサーバー ${getTtsBaseUrl()} が起動しているか確認してください）\n${e?.message ?? e}`); }
   };
@@ -1874,7 +1912,7 @@ export default function ExplainerStudio() {
     if (next === prev) return;
     channelRef.current = next;
     const all = readChannels();
-    all[prev] = { avatarId, voiceIndex, activePresetId, pitch, rate, activeBgmId };
+    all[prev] = { avatarId, voiceIndex: preferredVoice || voiceIndex, activePresetId, pitch, rate, activeBgmId };
     try { localStorage.setItem(CHANNEL_KEY, JSON.stringify(all)); } catch (e) { /* 無視 */ }
     const p = all[next];
     if (!p) return;
@@ -1889,7 +1927,7 @@ export default function ExplainerStudio() {
   useEffect(() => {
     // 切り替えた直後は、読み込んだ切り替え先の設定がそのまま保存される（channelRefは切り替え先になっている）
     const all = readChannels();
-    all[channelRef.current] = { avatarId, voiceIndex, activePresetId, pitch, rate, activeBgmId };
+    all[channelRef.current] = { avatarId, voiceIndex: preferredVoice || voiceIndex, activePresetId, pitch, rate, activeBgmId };
     try { localStorage.setItem(CHANNEL_KEY, JSON.stringify(all)); } catch (e) { /* 無視 */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [avatarId, voiceIndex, activePresetId, pitch, rate, activeBgmId]);
@@ -2046,8 +2084,9 @@ export default function ExplainerStudio() {
   // ナレーション音声を、同時に NARR_CONCURRENCY 場面ずつ作る（1場面ずつより速い。結果は場面の順番どおり）。
   // 同じ条件の音声は AudioMixer が覚えているので、作り済みの場面はすぐ返る（直した場面だけ作り直す）。
   // isStale()：true を返したら残りを作らずに打ち切る（台本が変わったときの先読み用）
-  const synthNarrations = async (list, { onStep, timeoutSec, concurrency = NARR_CONCURRENCY, isStale } = {}) => {
-    const fb = nonAivisVoiceChoices[0] ?? "";
+  const synthNarrations = async (list, { onStep, timeoutSec, concurrency = NARR_CONCURRENCY, isStale, strict = false } = {}) => {
+    // strict（書き出し）：AivisSpeechに繋がらなくても、ほかの声で代用しない（エラーで止める）
+    const fb = strict ? "" : nonAivisVoiceChoices[0] ?? "";
     let voice = voiceIndex;
     const bufs = new Array(list.length).fill(null);
     let failed = false, fatal = null, next = 0, done = 0;
@@ -2061,8 +2100,12 @@ export default function ExplainerStudio() {
             ? await Promise.race([job, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(`場面${i + 1}のナレーション音声が${timeoutSec}秒たってもできません。AivisSpeech（使っている場合）と、dd-dashboard serverの画面にエラーが出ていないか確認してください。`), { code: "TTS_TIMEOUT" })), timeoutSec * 1000))])
             : await job;
           bufs[i] = buffer;
-          if (usedFallback && voice !== fb) { voice = fb; setVoiceIndex(fb); setVoiceNote("AivisSpeechに接続できなかったため、既存の声に切り替えました。"); }
-        } catch (e) { if (e?.code === "TTS_TIMEOUT") { fatal = e; return; } console.error("TTS error:", e); failed = true; }
+          if (usedFallback && voice !== fb) { voice = fb; setVoiceTemp(fb); setVoiceNote("AivisSpeechに接続できなかったため、一時的にほかの声で鳴らしています（選んだ声は保存したままです）。"); }
+        } catch (e) {
+          if (e?.code === "TTS_TIMEOUT") { fatal = e; return; }
+          if (strict && isAivisVoice(voice)) { fatal = Object.assign(new Error(`AivisSpeechの声（${voiceLabel(voice)}）でナレーションを作れませんでした。AivisSpeechが起動しているか確認してください。`), { code: "VOICE_UNAVAILABLE" }); return; }
+          console.error("TTS error:", e); failed = true;
+        }
         done++; onStep?.(done, list.length);
       }
     };
@@ -2070,10 +2113,10 @@ export default function ExplainerStudio() {
     if (fatal) throw fatal;
     return { bufs, failed, stale: done < list.length };
   };
-  const prepareAudio = async (list = scenes, { onStep, timeoutSec, isStale } = {}) => {
+  const prepareAudio = async (list = scenes, { onStep, timeoutSec, isStale, strict = false } = {}) => {
     const own = list === scenes;
     if (own) setTtsError(false);
-    const { bufs, failed } = await synthNarrations(list, { onStep, timeoutSec, ...(isStale ? { isStale } : {}) });
+    const { bufs, failed } = await synthNarrations(list, { onStep, timeoutSec, strict, ...(isStale ? { isStale } : {}) });
     const durs = list.map((s, i) => Math.max(s.minSec || 3, bufs[i] ? 0.3 + bufs[i].duration + 0.8 : 0));
     const starts = []; durs.reduce((acc, d) => { starts.push(acc); return acc + d; }, 0);
     const total = durs.reduce((a, b) => a + b, 0);
@@ -2434,7 +2477,7 @@ export default function ExplainerStudio() {
         layout: wideLayout ? "full" : "avatar", theme: fullLayout ? "weekly" : "standard",
       });
       const audioStream = mixer().startRecordingTap();
-      const pr = await prepareAudio(list, { timeoutSec: 120, isStale: () => exportCancelRef.current, onStep: (k, n) => setExportStage(`${stageLabel ? `${stageLabel}・` : ""}ナレーション音声を準備中（${k}/${n}）`) });
+      const pr = await prepareAudio(list, { timeoutSec: 120, strict: true, isStale: () => exportCancelRef.current, onStep: (k, n) => setExportStage(`${stageLabel ? `${stageLabel}・` : ""}ナレーション音声を準備中（${k}/${n}）`) });
       if (exportCancelRef.current) throw EXPORT_CANCELLED();
       setExportStage(stageLabel ? `${stageLabel}・録画中` : "録画中");
       r.setDurations(pr.durs); r.setNarration(pr.bufs);
@@ -2500,10 +2543,30 @@ export default function ExplainerStudio() {
       canvas.remove();
     }
   };
+  const [exportError, setExportError] = useState("");
   const handleExport = async (opts = {}) => {
     if (!scenes.length || !project) return;
     const autorun = autorunRef.current;
     lastExportErrorRef.current = null;
+    setExportError("");
+    // 声の確認：Microsoftの声しか使えない／選んだ声（★登録した声・AivisSpeech等）が見つからないときは、書き出さずにエラーで止める
+    {
+      await refreshVoices().catch(() => false);
+      const list = voicesRef.current || [];
+      const want = resolveVoiceIn(list, preferredVoice || voiceIndex);
+      const onlyWin = list.length > 0 && list.every(isWindowsVoice);
+      const missing = !!want && !list.includes(want);
+      if (!list.length || onlyWin || missing) {
+        const msg = !list.length ? "声の一覧を読み込めません（読み上げサーバーが起動しているか確認してください）。"
+          : onlyWin ? "Microsoftの声しか使えない状態のため、動画の書き出しを止めました。AivisSpeechを起動して（Googleの声は読み上げサーバーの設定を確認して）、「声の一覧を更新」を押してから、もう一度書き出してください。"
+          : `選んだ声「${voiceLabel(want)}」が見つからないため、動画の書き出しを止めました。AivisSpeechを起動して「声の一覧を更新」を押してから、もう一度書き出してください。`;
+        setExportError(msg);
+        lastExportErrorRef.current = new Error(msg);
+        if (!autorun) alert(`書き出しエラー：${msg}`);
+        return;
+      }
+      if (voiceIndex !== want) setVoiceTemp(want);
+    }
     // 保存先フォルダ（ボタンを押した直後でないと選べない・許可を求められないため、録画の前に確認する）。
     // 自動実行中はユーザー操作が無いためフォルダ選択ダイアログを呼ばず、保存は下のsaveViaServerに委ねる。
     let folder = exportFolder;
@@ -2556,7 +2619,11 @@ export default function ExplainerStudio() {
       if (anyFailed) alert("一部のナレーションを動画に入れられませんでした。ローカルTTSサーバー（npm run dev:video）またはAivisSpeechが起動しているかご確認ください。");
       if (anyWebm && !autorun) alert(`${fmts.length > 1 ? "長尺・ショートとも" : ""}WebM形式で保存しました（MP4はYouTube側の取り込み処理が時々失敗するため、より安定するWebMを使っています）。YouTubeにはそのままアップロードできます。`);
     } catch (err) {
-      if (err?.code === "EXPORT_CANCELLED") {
+      if (err?.code === "VOICE_UNAVAILABLE") {
+        setExportError(`${err.message}（動画の書き出しを止めました）`);
+        lastExportErrorRef.current = err;
+        if (!autorun) alert(`書き出しエラー：${err.message}`);
+      } else if (err?.code === "EXPORT_CANCELLED") {
         // キャンセル：途中までに保存した動画・サムネ・概要欄テキストを消す（ダウンロードで保存した分は消せない）
         let removed = 0, kept = 0;
         for (const w of written) {
@@ -3293,6 +3360,8 @@ export default function ExplainerStudio() {
                   {canPickFolder() && <button onClick={chooseExportFolder} className="text-[10px] px-1.5 py-0.5 rounded" style={btn()}>{exportFolder ? "変更" : "選ぶ"}</button>}
                   {project && <span>→ フォルダ「{exportNames().folder}」に、動画「{exportNames().video}」・サムネ「{exportNames().thumb}.png」・概要欄テキストを保存{format === "long" && exportWithShort && project.shortScenes?.length > 0 ? `。続けてショートをフォルダ「${exportNames("short").folder}」に保存` : ""}</span>}
                 </div>
+                {exportError && <div className="text-[11px] px-2 py-1 rounded flex items-start gap-1" style={{ color: C.rust, border: `1px solid ${C.rust}66`, background: `${C.rust}14` }}><AlertTriangle size={12} style={{ flexShrink: 0, marginTop: 1 }} /><span>{exportError}</span><button onClick={() => setExportError("")} style={{ background: "none", border: "none", color: C.textDim, cursor: "pointer", padding: 0, marginLeft: "auto" }}><X size={11} /></button></div>}
+                {voiceProblem && !exportError && <div className="text-[11px] px-2 py-1 rounded flex items-start gap-1" style={{ color: C.amber, border: `1px solid ${C.amber}66` }}><AlertTriangle size={12} style={{ flexShrink: 0, marginTop: 1 }} /><span>{voiceProblem}</span></div>}
                 {exportNote && <div className="text-[11px]" style={{ color: C.teal }}>{exportNote}</div>}
                 {ttsError && <div className="text-[11px]" style={{ color: C.rust }}>一部の場面でナレーション音声の生成に失敗しました（TTSサーバーをご確認ください）。</div>}
                 <div className="text-[10px] leading-relaxed" style={{ color: C.textDim }}>書き出し中はプレビューを再生せず、音も鳴らしません（見えないところで録画してファイルに保存します）。録画は実時間で進むため、動画の長さぶん（{fmtTime(displayTotal)}{format === "long" && exportWithShort && project.shortScenes?.length > 0 ? "＋ショートの長さ" : ""}）かかります。録画中はこのタブを開いたまま、前面に表示しておいてください。</div>
@@ -3781,7 +3850,8 @@ export default function ExplainerStudio() {
                     {voiceChoices.length === 0 && <option value="">（音声が見つかりません）</option>}
                     {voiceChoices.map((v) => <option key={v} value={v}>{v.replace(/^aivis:\d+:/, "Aivis：").replace(/^google:ja-JP-/, "Google：").replace(/^(sapi|oc):/, "")}</option>)}
                   </select>
-                  {voiceNote && <div className="text-[10px] mb-1.5" style={{ color: C.rust }}>{voiceNote}</div>}
+                  {voiceProblem && <div className="text-[10px] mb-1.5 flex items-start gap-1" style={{ color: C.amber }}><AlertTriangle size={11} style={{ flexShrink: 0, marginTop: 1 }} />{voiceProblem}</div>}
+                  {voiceNote && !voiceProblem && <div className="text-[10px] mb-1.5" style={{ color: C.rust }}>{voiceNote}</div>}
                   <div className="flex items-start gap-2 mb-2">
                     <p className="text-[10px] flex-1" style={{ color: C.textDim }}>
                       AivisSpeechを起動しておくと声の候補に追加されます（既定 {getAivisUrl()}）。{voices.some(isAivisVoice) ? "" : "候補に出ない場合は、AivisSpeechの起動完了を待って「声の一覧を更新」を押してください。それでも出ない場合は、AivisSpeechの設定でCORSを「all」にしてください。"}
