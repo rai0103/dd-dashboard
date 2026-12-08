@@ -591,6 +591,13 @@ export default function ExplainerStudio() {
   const [format, setFormat] = useState("long");
   // 週次レポート（年100万円投資で1億円を目指すチャンネル）は、人物を出さずに画面いっぱいに情報を出し、色も解説動画と変える
   const fullLayout = project?.mode === "weekly"; // 週次レポートは廃止（別機能にする）。以前に作った週次の台本を開いたときだけ、その見た目で描く
+  // アバター（人物）の表示。オフ＝人物を出さず、スライドを画面いっぱいに表示する（配色は解説動画のまま）。
+  // 台本ごとに持つ（project.avatar === false でオフ）。新しく作る台本・予約の自動生成は、最後に選んだ設定（既定）で作る
+  const [avatarDefault, setAvatarDefault] = useState(() => { try { return localStorage.getItem("explainer-avatar-on-v1") !== "0"; } catch (e) { return true; } });
+  const avatarDefaultRef = useRef(avatarDefault);
+  const avatarOn = project ? project.avatar !== false : avatarDefault;
+  const wideLayout = fullLayout || !avatarOn; // スライドを画面いっぱいに出す配置
+  const [avatarSyncMsg, setAvatarSyncMsg] = useState("");
   const scenes = project ? (format === "long" ? project.longScenes : project.shortScenes) : NO_SCENES;
   const setScenes = (fn) => setProject((p) => {
     if (!p) return p;
@@ -990,7 +997,7 @@ export default function ExplainerStudio() {
         await synthNarrations(longScenes, { isStale: () => ac.signal.aborted, onStep: (k, n) => setGenProgress({ step: `ナレーション音声を作成中…（${k}/${n}）`, done: k, total: n }) }).catch(() => null);
       }
       // ラベル（kicker）は、動画の種類と内容からAIが候補（話題を解説・速報解説・用語を解説 等）を選ぶ。生成後も自由に書き換えられる
-      p = { ...p, longScenes, shortScenes: shortScenesOut, kicker: normalizeKicker(mode, p.kicker), ...(themeQuery ? { themeQuery } : {}) };
+      p = { ...p, longScenes, shortScenes: shortScenesOut, kicker: normalizeKicker(mode, p.kicker), ...(themeQuery ? { themeQuery } : {}), avatar: avatarDefaultRef.current };
       setProject(p); setFormat("long"); setInputOpen(false); setSeekPos(0);
       // 宣伝用ショートの音声も、裏で作っておく（書き出し・ショートのプレビューを速くする）
       if (withNarration) synthNarrations(shortScenesOut, { concurrency: 2 }).catch(() => {});
@@ -1618,6 +1625,30 @@ export default function ExplainerStudio() {
   }, [curAvatar?.keyOn, curAvatar?.tol, curAvatar?.zoom, avatarObj]);
   const patchAvatar = (id, patch) => setAvatars((prev) => prev.map((a) => { if (a.id !== id) return a; const nx = { ...a, ...patch }; saveAvatar(nx).catch((err) => console.warn(err)); return nx; }));
   const addAvatar = async () => { const a = newAvatar(`アバター${avatars.length + 1}`); try { await saveAvatar(a); } catch (err) { alert("登録できませんでした"); return; } await refreshAvatars(); setAvatarId(a.id); };
+  // アバターの表示のオン／オフ。今の台本に反映し、新しく作る台本の既定にして、予約（自動生成・すぐ作成）の設定にも保存する
+  const setAvatarOn = async (on) => {
+    setProject((p) => (p ? { ...p, avatar: on } : p));
+    setAvatarDefault(on); avatarDefaultRef.current = on;
+    try { localStorage.setItem("explainer-avatar-on-v1", on ? "1" : "0"); } catch (e) { /* ignore */ }
+    setAvatarSyncMsg("予約に反映中…");
+    try {
+      const cur = await getDraftState();
+      await saveDraftSchedule({ ...cur.schedule, avatar: on }, false);
+      setAvatarSyncMsg(`予約にも反映しました（自動生成・「すぐ作成」の動画も、アバター${on ? "あり" : "なし"}で作ります）`);
+      setDraftReloadKey((k) => k + 1);
+    } catch (e) {
+      setAvatarSyncMsg("予約には反映できませんでした（読み上げサーバーが止まっている可能性があります。起動後にもう一度切り替えてください）");
+    }
+  };
+  useEffect(() => { if (!avatarSyncMsg || avatarSyncMsg.endsWith("…")) return; const t = setTimeout(() => setAvatarSyncMsg(""), 10000); return () => clearTimeout(t); }, [avatarSyncMsg]);
+  const AvatarToggle = () => (
+    <div className="flex flex-col gap-0.5 mb-1">
+      <label className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textDim }} title="オフにすると、人物の領域をなくして、スライド（図解・画像）を画面いっぱいに表示します。予約の自動生成・「すぐ作成（裏で）」で作る動画にも同じ設定を使います">
+        <input type="checkbox" checked={avatarOn} onChange={(e) => setAvatarOn(e.target.checked)} /> アバター（人物）を表示（オフで人物を出さず、スライドを全画面で表示。予約にも反映）
+      </label>
+      {avatarSyncMsg && <span className="text-[10px]" style={{ color: avatarSyncMsg.includes("できません") ? C.amber : C.teal }}>{avatarSyncMsg}</span>}
+    </div>
+  );
   const removeAvatarHandler = async (id) => { if (!confirm("このアバター（動画も含む）を登録から削除しますか？（長尺動画作成からも消えます）")) return; try { await deleteAvatar(id); } catch (err) { console.warn(err); } refreshAvatars(); };
   const setAvatarClip = (id, slot, file) => {
     const a = avatars.find((x) => x.id === id); if (!a) return;
@@ -1908,9 +1939,9 @@ export default function ExplainerStudio() {
       const r = new ExplainerRenderer(canvas, {
         format, scenes, videoTitle: format === "short" && project.youtube.shortTitle ? project.youtube.shortTitle.replace(/#\S+/g, "").trim() : project.videoTitle,
         kicker: project.kicker, chapterTitles: project.chapters.map((c) => c.title),
-        avatar: fullLayout ? null : avatarObj, backgroundImage: backgroundImgEl, backgroundOpacity: backgroundOpacity / 100,
+        avatar: wideLayout ? null : avatarObj, backgroundImage: backgroundImgEl, backgroundOpacity: backgroundOpacity / 100,
         images: imageEls, imageLabels: slideImageLabels, showSubtitles, showSourceNotes: sourcesInVideo,
-        layout: fullLayout ? "full" : "avatar", theme: fullLayout ? "weekly" : "standard",
+        layout: wideLayout ? "full" : "avatar", theme: fullLayout ? "weekly" : "standard",
       });
       r.setDurations(sceneDurs.length === scenes.length ? sceneDurs : estDurs);
       r.setNarrationDurations((sceneDurs.length === scenes.length ? sceneDurs : estDurs).map((d) => Math.max(0, d - 1.1)));
@@ -1922,7 +1953,7 @@ export default function ExplainerStudio() {
       updateSceneProgress(seekPosRef.current);
     } catch (e) { console.error("ExplainerRenderer init error:", e); rendererRef.current = null; }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, scenes, format, avatarObj, backgroundImgEl, backgroundOpacity, imageEls, slideImageLabels, showSubtitles, sourcesInVideo, estDurs, fullLayout]);
+  }, [project, scenes, format, avatarObj, backgroundImgEl, backgroundOpacity, imageEls, slideImageLabels, showSubtitles, sourcesInVideo, estDurs, fullLayout, wideLayout]);
 
   const playingPrRef = useRef(null); // 再生中の長さ・音声（再生中に画面を描き直しても引き継ぐ）
   const stopLoop = () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); rafRef.current = 0; isPlayingRef.current = false; };
@@ -2270,9 +2301,9 @@ export default function ExplainerStudio() {
       const r = new ExplainerRenderer(canvas, {
         format: fmt, scenes: list, videoTitle: fmt === "short" && project.youtube.shortTitle ? project.youtube.shortTitle.replace(/#\S+/g, "").trim() : project.videoTitle,
         kicker: project.kicker, chapterTitles: project.chapters.map((c) => c.title),
-        avatar: fullLayout ? null : avatarObj, backgroundImage: backgroundImgEl, backgroundOpacity: backgroundOpacity / 100,
+        avatar: wideLayout ? null : avatarObj, backgroundImage: backgroundImgEl, backgroundOpacity: backgroundOpacity / 100,
         images: imageEls, imageLabels: slideImageLabels, showSubtitles, showSourceNotes: sourcesInVideo,
-        layout: fullLayout ? "full" : "avatar", theme: fullLayout ? "weekly" : "standard",
+        layout: wideLayout ? "full" : "avatar", theme: fullLayout ? "weekly" : "standard",
       });
       const audioStream = mixer().startRecordingTap();
       const pr = await prepareAudio(list, { timeoutSec: 120, onStep: (k, n) => setExportStage(`${stageLabel ? `${stageLabel}・` : ""}ナレーション音声を準備中（${k}/${n}）`) });
@@ -2546,7 +2577,9 @@ export default function ExplainerStudio() {
         if (im) { setImgAutoEnabled(!!im.enabled); setImgShare(Number(im.share) || 0); setImgAiShare(Number(im.aiShare) || 0); if (typeof im.bgShare === "number") setBgShare(im.bgShare); if (typeof im.style === "string") setImageStyleHint(im.style); }
         { const L = latestRef.current; const en = im ? !!im.enabled : L.imgAutoEnabled, sh = im ? Number(im.share) || 0 : L.imgShare, ai = im ? Number(im.aiShare) || 0 : L.imgAiShare;
           const bgs = im && typeof im.bgShare === "number" ? im.bgShare : L.bgShare;
-          status.step = `画像の自動挿入：${en && (sh > 0 || bgs > 0) ? `オン（画像${Math.round(sh * 100)}%・うちAI生成${Math.round(ai * 100)}%・背景あり${Math.round(bgs * 100)}%）` : "オフ"}${im ? "" : "（設定の控えから）"}`; status.stepAt = Date.now(); await saveDraftStatus(status).catch(() => {}); await sleep(600); }
+          // アバターの表示：予約に保存した設定で作る（無ければ表示）
+          const avOn = sch.avatar !== false; setAvatarDefault(avOn); avatarDefaultRef.current = avOn;
+          status.step = `アバター：${avOn ? "表示" : "非表示（スライドを全画面）"}／画像の自動挿入：${en && (sh > 0 || bgs > 0) ? `オン（画像${Math.round(sh * 100)}%・うちAI生成${Math.round(ai * 100)}%・背景あり${Math.round(bgs * 100)}%）` : "オフ"}${im ? "" : "（設定の控えから）"}`; status.stepAt = Date.now(); await saveDraftStatus(status).catch(() => {}); await sleep(600); }
         const doneThemes = new Set(status.results.map((r) => r.theme));
         const want = urgentOnly ? 10 : Math.max(0, sch.count - status.results.length);
         // 自動で選んだ話題は「今」の話題として作る（過去の同じ時期の出来事を新しいニュースのように扱わない）
@@ -2792,7 +2825,7 @@ export default function ExplainerStudio() {
             <button onClick={() => { setSuspendMsg(""); setResumeNote(""); }} style={{ background: "none", border: "none", color: C.textDim, cursor: "pointer" }}><X size={12} /></button>
           </div>
         )}
-        <DraftPanel reloadKey={draftReloadKey} C={C} disabled={genBusy || isExporting} minutes={targetMinutes} onOpen={openDraft} hasProject={!!project} onSaveProfile={saveProfileForDrafts} onBackup={() => backupProject(project, { theme: topic, mode })} imageSettings={{ enabled: imgAutoEnabled, share: imgShare, aiShare: imgAiShare, bgShare, style: imageStyleHint }} />
+        <DraftPanel reloadKey={draftReloadKey} C={C} disabled={genBusy || isExporting} minutes={targetMinutes} onOpen={openDraft} hasProject={!!project} onSaveProfile={saveProfileForDrafts} onBackup={() => backupProject(project, { theme: topic, mode })} imageSettings={{ enabled: imgAutoEnabled, share: imgShare, aiShare: imgAiShare, bgShare, style: imageStyleHint }} avatarOn={avatarDefault} onAvatarChange={setAvatarOn} />
 
         {/* ---------- 入力 ---------- */}
         <div className="rounded-lg p-3" style={{ background: C.panel, border: `1px solid ${C.border}` }}>
@@ -3102,6 +3135,7 @@ export default function ExplainerStudio() {
                 </div>
                 <label className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textDim }}><input type="checkbox" checked={sourcesInVideo} onChange={(e) => setSourcesInVideo(e.target.checked)} /> 動画に出典を表示（各スライドの「出典：…」と長尺の最後の「参考資料」の場面。オフでも概要欄には記載します）</label>
                 <label className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textDim }}><input type="checkbox" checked={showSubtitles} onChange={(e) => setShowSubtitles(e.target.checked)} /> 字幕（ナレーション）を表示（オフでテロップ）</label>
+                {!fullLayout && AvatarToggle()}
                 <div className="flex items-center gap-2 flex-wrap text-[11px]" style={{ color: C.textDim }}>
                   <span>保存先：{canPickFolder() ? (exportFolder ? <b style={{ color: C.text }}>{exportFolder.name}</b> : "未選択（書き出し時に選びます）") : "ダウンロードフォルダ"}</span>
                   {canPickFolder() && <button onClick={chooseExportFolder} className="text-[10px] px-1.5 py-0.5 rounded" style={btn()}>{exportFolder ? "変更" : "選ぶ"}</button>}
@@ -3216,9 +3250,9 @@ export default function ExplainerStudio() {
                           <div className="flex gap-2 mb-1.5">
                             <div className="shrink-0 rounded overflow-hidden" style={{ width: format === "short" ? 92 : 150, height: format === "short" ? 158 : 94, background: C.panel2, border: `1px solid ${C.borderSoft}` }}>
                               {sc.imageId && imageEls[sc.imageId] && !BACKDROP_KINDS.includes(sc.visual.kind) ? (
-                                <FitThumb img={imageEls[sc.imageId]} fit={sc.imageFit} portrait={format === "short"} full={fullLayout} />
+                                <FitThumb img={imageEls[sc.imageId]} fit={sc.imageFit} portrait={format === "short"} full={wideLayout} />
                               ) : (
-                                <SceneThumbCanvas sc={sc} portrait={format === "short"} full={fullLayout} light={fullLayout} image={sc.imageId ? imageEls[sc.imageId] ?? null : null} bg={sc.bgImageId ? imageEls[sc.bgImageId] ?? null : null} />
+                                <SceneThumbCanvas sc={sc} portrait={format === "short"} full={wideLayout} light={fullLayout} image={sc.imageId ? imageEls[sc.imageId] ?? null : null} bg={sc.bgImageId ? imageEls[sc.bgImageId] ?? null : null} />
                               )}
                             </div>
                             <div className="flex-1 min-w-0 flex flex-col gap-1">
@@ -3299,7 +3333,7 @@ export default function ExplainerStudio() {
                               )}
                               {/* 調整・加工の画面（行を閉じていても、警告・画像検索などから開けるよう、ここで描く） */}
                                     {fitOpenId === sc.id && imageEls[sc.imageId] && (
-                                      <ImageFitModal img={imageEls[sc.imageId]} fit={sc.imageFit} heading={sc.visual?.heading || ""} portrait={format === "short"} full={fullLayout}
+                                      <ImageFitModal img={imageEls[sc.imageId]} fit={sc.imageFit} heading={sc.visual?.heading || ""} portrait={format === "short"} full={wideLayout}
                                         onApply={(fit) => { patchScene(sc.id, { imageFit: fit }); setFitOpenId(null); const idx = scenes.findIndex((s) => s.id === sc.id); if (idx >= 0) previewSceneAt(idx); }}
                                         onClose={() => setFitOpenId(null)}
                                         onPolygon={(fit, _op, tool) => { patchScene(sc.id, { imageFit: fit }); setFitOpenId(null); polyThenFitRef.current = sc.id; setPolyTool(tool === "blur" ? "blur" : "poly"); setPolyOpenId(sc.id); }} />
@@ -3313,7 +3347,7 @@ export default function ExplainerStudio() {
                                           onApply={(blob, mode) => applyBgPolygon(sc, blob, mode)} onClose={() => { setBgPolyOpenId(null); if (bgPolyThenFitRef.current === sc.id) { bgPolyThenFitRef.current = null; setBgFitOpenId(sc.id); } }} />
                                       )}
                               {bgFitOpenId === sc.id && imageEls[sc.bgImageId] && (
-                                    <ImageFitModal background img={imageEls[sc.bgImageId]} fit={sc.bgFit} opacity={sc.bgOpacity} scene={sc} sceneImage={sc.imageId ? imageEls[sc.imageId] ?? null : null} light={fullLayout} portrait={format === "short"} full={fullLayout}
+                                    <ImageFitModal background img={imageEls[sc.bgImageId]} fit={sc.bgFit} opacity={sc.bgOpacity} scene={sc} sceneImage={sc.imageId ? imageEls[sc.imageId] ?? null : null} light={fullLayout} portrait={format === "short"} full={wideLayout}
                                       onApply={(fit, op) => { patchScene(sc.id, { bgFit: fit, bgOpacity: op }); setBgFitOpenId(null); const idx = scenes.findIndex((s) => s.id === sc.id); if (idx >= 0) previewSceneAt(idx); }}
                                       onClose={() => setBgFitOpenId(null)}
                                       onPolygon={images.find((im) => im.id === sc.bgImageId) ? (fit, op, tool) => { patchScene(sc.id, { bgFit: fit, bgOpacity: op }); setBgFitOpenId(null); bgPolyThenFitRef.current = sc.id; setPolyTool(tool === "blur" ? "blur" : "poly"); setBgPolyOpenId(sc.id); } : undefined} />
@@ -3538,6 +3572,7 @@ export default function ExplainerStudio() {
 
                 {/* アバター */}
                 <Section title={`アバター（長尺動画作成と共通・1人につき最大${MAX_CLIPS}本）`} right={<button onClick={addAvatar} className="text-[11px] px-2 py-1 rounded" style={btn()}>＋ アバターを追加</button>}>
+                  {AvatarToggle()}
                   {avatars.length === 0 && <p className="text-[10px] mb-1.5" style={{ color: C.textDim }}>未登録のあいだは人物は表示されません。</p>}
                   <div className="flex flex-wrap gap-1.5 mb-2">
                     {avatars.map((a) => (

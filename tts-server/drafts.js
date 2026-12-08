@@ -302,6 +302,8 @@ async function handleDrafts(req, res, pathname, deps) {
           } } : {}),
           // 自動で選ぶテーマのジャンル（空＝全ジャンルからシャッフル）
           genres: normGenres(s.genres),
+          // アバター（人物）の表示。false＝人物を出さず、スライドを全画面で表示する（無ければ表示）
+          ...(s.avatar === false ? { avatar: false } : s.avatar === true ? { avatar: true } : {}),
           // 2つ目以降（昼など）の定期の作成
           ...(Array.isArray(s.extra) ? { extra: s.extra.slice(0, 3).map((x, i) => ({
             id: /^[a-z0-9-]{1,20}$/.test(String(x && x.id || '')) ? String(x.id) : `slot${i + 2}`,

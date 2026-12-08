@@ -25,7 +25,7 @@ const SOURCE_LABEL = { auto: "自動", reserved: "予約", sequel: "続編", man
 const MODE_LABEL = { news: "ニュース", keyword: "用語", weekly: "週次レポート", stock: "株式情報", sp500: "S&P500" };
 const fmt = (t) => (t ? new Date(t).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
 
-export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = false, onSaveProfile = null, onBackup = null, imageSettings = null, reloadKey = 0 }) {
+export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = false, onSaveProfile = null, onBackup = null, imageSettings = null, reloadKey = 0, avatarOn = null, onAvatarChange = null }) {
   const [open, setOpen] = useState(false);
   const [sch, setSch] = useState(null); // 読み込んだときの予約（保存のとき、ほかの場所で変わった予約と比べる）
   const [slots, setSlots] = useState([]); // 定期の作成（1つ目＝朝、2つ目＝昼）
@@ -131,7 +131,7 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
       // 自動生成のChromeは普段のブラウザと設定が別なので、今の設定（声・画像の割合など）も一緒に渡しておく
       if (onSaveProfile) await onSaveProfile().catch(() => {});
       // 画像の自動挿入の設定は、予約そのものにも保存する（設定の控えに頼らず、確実に夜間の生成で使う）
-      const r = await saveDraftSchedule(scheduleFromSlots({ ...sch, minutes, ...(imageSettings ? { images: imageSettings } : {}) }, next));
+      const r = await saveDraftSchedule(scheduleFromSlots({ ...sch, minutes, ...(imageSettings ? { images: imageSettings } : {}), ...(avatarOn != null ? { avatar: !!avatarOn } : {}) }, next));
       const summary = next.map((x) => `${x.name}：${x.enabled ? `${daysLabel(x.days)} ${x.time}に${x.count}本` : "オフ"}`).join("／");
       setMsg(r?.task && r.task.ok === false ? `保存しました（タスクの登録に失敗：${r.task.error}）` : `保存しました（${summary}）${kept ? `。ほかの場所で追加された予約${kept}件も残しました` : ""}`);
       load();
@@ -318,6 +318,12 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
                 </span>
                 {msg && <span className="text-[11px]" style={{ color: C.textMuted }}>{msg}</span>}
               </div>
+              {onAvatarChange && (
+                <label className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textMuted }} title="予約の自動生成・「すぐ作成（裏で）」で作る動画に人物（アバター）を出すか。オフにすると、スライドを画面いっぱいに表示します（動画作成画面の設定と共通）">
+                  <input type="checkbox" checked={avatarOn ?? sch.avatar !== false} onChange={(e) => onAvatarChange(e.target.checked)} />
+                  予約の動画にアバター（人物）を表示（オフでスライドを全画面）{sch.avatar === false ? "　現在の予約：非表示" : "　現在の予約：表示"}
+                </label>
+              )}
             </div>
           )}
           {!sch && msg && <div className="text-[11px]" style={{ color: C.amber }}>{msg}</div>}
