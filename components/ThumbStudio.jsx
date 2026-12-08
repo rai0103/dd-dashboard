@@ -5,7 +5,7 @@
 //  ・thumbSourcesOf / makeThumbSourceGetter / renderThumbBlob：画像の候補の一覧・描ける画像の用意・保存用の画像の作成
 // 構成の中身と描き方は lib/explainer/thumbDesign.ts。
 import { useEffect, useRef, useState } from "react";
-import { drawThumbDesign, linesToText, textToLines, LAYOUTS, IMAGE_MODES, COLORS, SIZES, THUMB_W, THUMB_H, slotsOfMode, thumbRects } from "@/lib/explainer/thumbDesign";
+import { drawThumbDesign, linesToText, textToLines, LAYOUTS, IMAGE_MODES, BACKGROUNDS, COLORS, SIZES, THUMB_W, THUMB_H, slotsOfMode, thumbRects } from "@/lib/explainer/thumbDesign";
 import { drawVisual, setVisualLight, PALETTE } from "@/lib/explainer/visuals";
 import { VISUAL_SIZE } from "@/lib/explainer/renderer";
 
@@ -188,6 +188,11 @@ export function ThumbEditor({ C, design, onChange, sources, getSource, aiBusy, a
             <div className="font-semibold mt-1" style={{ color: C.text }}>画像の分け方</div>
             <div className="flex flex-wrap gap-1.5">
               {IMAGE_MODES.map((m) => <button key={m.key} onClick={() => patch({ imageMode: m.key })} className="text-[11px] px-2 py-0.5 rounded" style={btn(design.imageMode === m.key)}>{m.label}</button>)}
+            </div>
+            <div className="font-semibold mt-1" style={{ color: C.text }}>文字の側の背景</div>
+            <div className="flex flex-wrap gap-1.5 items-center">
+              {BACKGROUNDS.map((b) => <button key={b.key} onClick={() => patch({ bg: b.key })} className="text-[11px] px-2 py-0.5 rounded" style={btn(design.bg === b.key)}>{b.label}</button>)}
+              <span className="text-[10px]" style={{ color: C.textDim }}>透過：選んだ画像を文字の側まで広げ、透かして背景にします</span>
             </div>
             <div className="flex items-center gap-3 flex-wrap mt-1 text-[11px]" style={{ color: C.textDim }}>
               <label className="flex items-center gap-1">画像の暗さ {Math.round(design.darken * 100)}%<input type="range" min={0} max={0.8} step={0.05} value={design.darken} onChange={(e) => patch({ darken: Number(e.target.value) })} /></label>

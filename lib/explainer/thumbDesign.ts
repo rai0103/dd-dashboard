@@ -7,6 +7,13 @@ export type ThumbLayout = 'textBottom' | 'textTop' | 'textLeft' | 'textRight' | 
 export type ThumbImageMode = 'single' | 'splitH' | 'splitV';
 export type ThumbColor = 'yellow' | 'white' | 'red' | 'teal' | 'orange' | 'blue';
 export type ThumbSize = 'L' | 'M' | 'S';
+/** 文字の側の背景：transparent＝選んだ画像を背景にも広げて透かす／white＝白／black＝黒 */
+export type ThumbBg = 'transparent' | 'white' | 'black';
+export const BACKGROUNDS: { key: ThumbBg; label: string }[] = [
+  { key: 'transparent', label: '透過（画像を背景に）' },
+  { key: 'white', label: '白' },
+  { key: 'black', label: '黒' },
+];
 export interface ThumbLine { text: string; color: ThumbColor; size: ThumbSize; box?: boolean }
 /** 画像の指定：img:<画像のid>（写真・AI生成など）／scene:<場面のid>（図解・図表をそのまま描く） */
 export type ThumbSourceKey = string;
@@ -22,6 +29,8 @@ export interface ThumbDesign {
   darken: number;
   /** 画像の拡大（1〜2）。画像の真ん中を大きく見せる */
   zoom: number;
+  /** 文字の側の背景（透過・白・黒） */
+  bg: ThumbBg;
   /** AIのおすすめで作った構成か */
   ai?: boolean;
 }
@@ -81,6 +90,7 @@ export function normalizeThumb(raw: any): ThumbDesign {
     badge: String(raw?.badge ?? '').trim().slice(0, 12),
     darken: num(raw?.darken, 0, 0.8, 0.25),
     zoom: num(raw?.zoom, 1, 2, 1),
+    bg: (['transparent', 'white', 'black'] as const).includes(raw?.bg) ? raw.bg : 'black',
     ...(raw?.ai ? { ai: true } : {}),
   };
 }
@@ -118,7 +128,7 @@ export function thumbRects(layout: ThumbLayout, mode: ThumbImageMode, W = THUMB_
     case 'textRight': image = { x: 0, y: 0, w: W * 0.56, h: H }; text = { x: W * 0.44 + pad * 0.5, y: H * 0.14, w: W * 0.56 - pad * 1.5, h: H * 0.8 }; align = 'left'; fade = 'right'; break;
     default: image = { x: 0, y: 0, w: W, h: H }; text = { x: pad, y: H * 0.2, w: W - pad * 2, h: H * 0.72 }; fade = 'all';
   }
-  const g = Math.round(W * 0.006);
+  const g = 0; // 2分割の画像はすき間・線なしで並べる
   const slots = mode === 'splitH'
     ? [{ x: image.x, y: image.y, w: image.w / 2 - g, h: image.h }, { x: image.x + image.w / 2 + g, y: image.y, w: image.w / 2 - g, h: image.h }]
     : mode === 'splitV'
@@ -166,40 +176,51 @@ export interface ThumbDrawEnv {
 /** サムネを描く（c は THUMB_W×THUMB_H の座標で描けるように変換しておく） */
 export function drawThumbDesign(c: Ctx, d: ThumbDesign, env: ThumbDrawEnv, W = THUMB_W, H = THUMB_H): void {
   const R = thumbRects(d.layout, d.imageMode, W, H);
-  // 地（紺〜黒のグラデーション）
-  const g0 = c.createLinearGradient(0, 0, W, H);
-  g0.addColorStop(0, '#0b1530'); g0.addColorStop(1, '#04070f');
-  c.fillStyle = g0; c.fillRect(0, 0, W, H);
-  // 画像
   const n = slotsOfMode(d.imageMode);
+  const srcOf = (i: number) => { const key = d.sources[i] ?? d.sources[0]; return key ? env.getSource(key) : null; };
+  // 地：黒（紺〜黒のグラデーション）／白／透過（選んだ画像を画面全体に広げ、ぼかして敷く）
+  if (d.bg === 'white') { c.fillStyle = '#ffffff'; c.fillRect(0, 0, W, H); }
+  else {
+    const g0 = c.createLinearGradient(0, 0, W, H);
+    g0.addColorStop(0, '#0b1530'); g0.addColorStop(1, '#04070f');
+    c.fillStyle = g0; c.fillRect(0, 0, W, H);
+  }
+  if (d.bg === 'transparent') {
+    const full = thumbRects('overlay', d.imageMode, W, H).slots; // 画面全体を同じ分け方で
+    for (let i = 0; i < n; i++) {
+      const img = srcOf(i);
+      if (!img) continue;
+      c.save();
+      try { (c as any).filter = 'blur(10px)'; } catch (e) { /* ぼかせない環境ではそのまま */ }
+      coverDraw(c, img as any, { x: full[i].x - 20, y: full[i].y - 20, w: full[i].w + 40, h: full[i].h + 40 }, d.zoom);
+      c.restore();
+    }
+  }
+  // 画像
   for (let i = 0; i < n; i++) {
-    const key = d.sources[i] ?? d.sources[0];
-    const img = key ? env.getSource(key) : null;
+    const img = srcOf(i);
     const r = R.slots[i];
     if (img) coverDraw(c, img as any, r, d.zoom);
     else {
       c.fillStyle = 'rgba(255,255,255,0.05)'; c.fillRect(r.x, r.y, r.w, r.h);
     }
   }
-  if (n === 2) {
-    // 2分割の境目に細い白線
-    c.fillStyle = 'rgba(255,255,255,0.9)';
-    if (d.imageMode === 'splitH') c.fillRect(R.image.x + R.image.w / 2 - 3, R.image.y, 6, R.image.h);
-    else c.fillRect(R.image.x, R.image.y + R.image.h / 2 - 3, R.image.w, 6);
-  }
   // 画像を暗くする（全体）
   if (d.darken > 0) { c.fillStyle = `rgba(0,0,0,${d.darken})`; c.fillRect(R.image.x, R.image.y, R.image.w, R.image.h); }
   // 文字の側へ向けて暗くなるグラデーション（文字を読みやすく、画像との境目をなじませる）
+  // 背景の色へなじませる（白は白へ、透過は画像が透けて見えるよう半分の濃さまで）
+  const rgb = d.bg === 'white' ? '255,255,255' : '3,6,14';
+  const amax = d.bg === 'transparent' ? 0.55 : 1;
   const fadeGrad = (x0: number, y0: number, x1: number, y1: number, a0: number, a1: number) => {
     const g = c.createLinearGradient(x0, y0, x1, y1);
-    g.addColorStop(0, `rgba(3,6,14,${a0})`); g.addColorStop(1, `rgba(3,6,14,${a1})`);
+    g.addColorStop(0, `rgba(${rgb},${a0 * amax})`); g.addColorStop(1, `rgba(${rgb},${a1 * amax})`);
     return g;
   };
   if (R.fade === 'bottom') { c.fillStyle = fadeGrad(0, H * 0.4, 0, H * 0.66, 0, 1); c.fillRect(0, H * 0.4, W, H * 0.6); }
   else if (R.fade === 'top') { c.fillStyle = fadeGrad(0, H * 0.6, 0, H * 0.34, 0, 1); c.fillRect(0, 0, W, H * 0.6); }
   else if (R.fade === 'left') { c.fillStyle = fadeGrad(W * 0.62, 0, W * 0.42, 0, 0, 1); c.fillRect(0, 0, W * 0.62, H); }
   else if (R.fade === 'right') { c.fillStyle = fadeGrad(W * 0.38, 0, W * 0.58, 0, 0, 1); c.fillRect(W * 0.38, 0, W * 0.62, H); }
-  else { const g = c.createRadialGradient(W / 2, H / 2, H * 0.1, W / 2, H / 2, W * 0.7); g.addColorStop(0, 'rgba(3,6,14,0.35)'); g.addColorStop(1, 'rgba(3,6,14,0.75)'); c.fillStyle = g; c.fillRect(0, 0, W, H); }
+  else { const g = c.createRadialGradient(W / 2, H / 2, H * 0.1, W / 2, H / 2, W * 0.7); g.addColorStop(0, `rgba(${rgb},${0.35 * amax})`); g.addColorStop(1, `rgba(${rgb},${0.75 * amax})`); c.fillStyle = g; c.fillRect(0, 0, W, H); }
 
   // 文字
   const measure: MeasureFn = (s, px) => { setFont(c, px); return c.measureText(s).width; };
@@ -261,5 +282,5 @@ export function fallbackThumb(o: { thumbnailText?: string; title: string; kicker
   }
   if (cur) lines.push({ text: cur, color: lines.length === 0 ? 'yellow' : 'white', size: lines.length === 0 ? 'L' : 'M' });
   const photo = o.sources.find((s) => s.kind !== 'chart') ?? o.sources[0];
-  return normalizeThumb({ lines: lines.slice(0, 4), layout: photo ? 'textLeft' : 'overlay', imageMode: 'single', sources: photo ? [photo.key] : [], badge: o.kicker || '', darken: 0.2, zoom: 1 });
+  return normalizeThumb({ lines: lines.slice(0, 4), layout: photo ? 'textLeft' : 'overlay', imageMode: 'single', sources: photo ? [photo.key] : [], badge: o.kicker || '', darken: 0.2, zoom: 1, bg: 'black' });
 }
