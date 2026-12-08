@@ -33,6 +33,7 @@ import { OWNER_RAKUTEN_SAKI, OWNER_RAKUTEN_SHIN, OWNER_MOOMOO, OWNER_OPTIONS, RA
 import { BROKERS, brokerByKey, extractionToPreviewRows, previewRowsToHoldings, replaceBrokerHoldings, aggregateLabelsReplacedByBrokers, rowValue, reconcileWithAccountTotal, isPlausibleBrokerRate, guessBrokerRank, reconciliationTarget, sectionChecks, buildBrokerSummary, profitChecks, appendHoldingSnapshot, holdingChanges } from "@/lib/brokerImport";
 import { importUserPrices, applyApiGold, applyApiSoxl, resetPriceField, goldHistoryFetchStart } from "@/lib/priceSeries";
 import { buildStatsTable, computeMddHoldProbability, depthBucketIndex, DEPTH_BUCKETS, LOW_SAMPLE_N, PROGRESSION_LEVELS, PACE_TIER_LABEL, countRsiBreaks } from "@/lib/bottomScore";
+import { judge, backtestEpisodes, backtestEpisode, summarizeBacktest, memoryRecordOf, addMemory, memoryPoints, memorySummary, dailyJudgments, dateKey as ensDateKey, ENSEMBLE_VERSION, BT_POINTS_PER_EP } from "@/lib/bottomEnsemble";
 import { computeYearForecast, yearForecastTrajectory, yearEndProjectionPath, computeNextYearForecast, computeQqqSpxCorrelation, buildAnnualReturns, presidentialCycleAverage, seasonalMonthlyAverages } from "@/lib/yearForecast";
 import { buildQqqEquivalentSeries, parseNdxPreQqqCsv } from "@/lib/qqqSynthetic";
 import { buildSoxlEquivalentSeries, parseSoxlPreListingCsv } from "@/lib/soxlSynthetic";
@@ -6937,6 +6938,203 @@ function HoldSplitLine({ tier, large = false }) {
 }
 function fmtIdxDate(FULL, idx) { return FULL[idx] ? fmtYMD(FULL[idx].date) : "—"; }
 function bottomLabel(FULL, state) { return `${fmtIdxDate(FULL, state.trough_idx)}（${state.mdd.toFixed(2)}%）`; }
+// ---------------- 底値判定の総合判定（lib/bottomEnsemble.ts） ----------------
+// 全ての要素（深さ・戻し・RSI・移動平均・ボラティリティ・だまし上げ 等）を、サンプル数と過去の的中度で重み付けして総合する。
+// 過去の的中度：過去の各DDの途中の時点で、その時点までのデータだけで判定し直した結果の答え合わせ（ブラウザに保存して毎日1回だけ計算）。
+// DDごとの記録：ダッシュボードが出した毎日の判定をDDごとにブラウザに保存し、結果が出たら答え合わせして以降の重み・補正に反映する。
+const BOTTOM_BT_KEY = "bottom-backtest-v1:", BOTTOM_MEM_KEY = "bottom-memory-v1:";
+function useBottomEnsemble(base, FULL, instKey, canRecord) {
+  const prices = useMemo(() => (FULL || []).map((p) => p.price), [FULL]);
+  const dates = useMemo(() => (FULL || []).map((p) => p.date), [FULL]);
+  const sig = `${instKey}|${prices.length}|${dates.length ? ensDateKey(dates[dates.length - 1]) : ""}|${prices.length ? prices[prices.length - 1] : ""}|${ENSEMBLE_VERSION}`;
+  const [btPoints, setBtPoints] = useState(null);
+  const [btProg, setBtProg] = useState(null); // { done, total }＝検証の計算中
+  const [mem, setMem] = useState(null);
+  useEffect(() => {
+    let alive = true; setMem(null);
+    storage.get(BOTTOM_MEM_KEY + instKey).then((r) => { if (!alive) return; try { setMem(r ? JSON.parse(r.value) || {} : {}); } catch (e) { setMem({}); } });
+    return () => { alive = false; };
+  }, [instKey]);
+  useEffect(() => {
+    if (!base || prices.length < 600) return;
+    let alive = true;
+    (async () => {
+      setBtPoints(null);
+      let pts = null;
+      try { const c = await storage.get(BOTTOM_BT_KEY + instKey); const v = c ? JSON.parse(c.value) : null; if (v && v.sig === sig && Array.isArray(v.points)) pts = v.points; } catch (e) { pts = null; }
+      if (!pts) {
+        const eps = backtestEpisodes(prices);
+        pts = [];
+        for (let i = 0; i < eps.length; i++) {
+          if (!alive) return;
+          setBtProg({ done: i, total: eps.length });
+          await new Promise((r) => setTimeout(r, 0)); // 画面を止めないよう、DD1つずつ区切って計算する
+          pts.push(...backtestEpisode(prices, eps[i]));
+        }
+        storage.set(BOTTOM_BT_KEY + instKey, JSON.stringify({ sig, points: pts })).catch(() => {});
+      }
+      if (!alive) return;
+      setBtProg(null); setBtPoints(pts);
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, !!base]);
+  const bt = useMemo(() => (btPoints ? summarizeBacktest(btPoints.map((p) => ({ ...p })), mem ? memoryPoints(prices, dates, mem) : []) : null), [btPoints, mem, prices, dates]);
+  const judgment = useMemo(() => (base?.hold?.applicable ? judge(prices, base.stats, { reliability: bt?.reliability, calibration: bt?.calibration }) : null), [base, prices, bt]);
+  // 今日の判定をDDごとに記録する（重み・補正が出そろってから。同じ日は置き換え）
+  useEffect(() => {
+    if (!canRecord || !mem || !bt || !judgment?.ensemble) return;
+    const rec = memoryRecordOf(prices, dates, judgment);
+    if (!rec) return;
+    const prev = (mem[rec.preAth] || []).find((r) => r.date === rec.date);
+    if (prev && prev.pHold === rec.pHold) return;
+    const next = addMemory(mem, rec);
+    setMem(next);
+    storage.set(BOTTOM_MEM_KEY + instKey, JSON.stringify(next)).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [judgment, mem, bt, canRecord]);
+  return useMemo(() => (base ? { ...base, ens: judgment?.ensemble ?? null, ensTiers: judgment?.tiers ?? null, bt, btProg, mem, prices, dates, instKey } : base), [base, judgment, bt, btProg, mem, prices, dates, instKey]);
+}
+const pct1 = (v) => (v == null ? "—" : `${Math.round(v * 10) / 10}%`);
+// 総合判定の内訳の行（判定に使っていない参考の要素も末尾に足す）
+function ensembleFactorRows(h, ens) {
+  if (!h?.applicable || !ens) return [];
+  const rows = ens.rows.map((r) => ({ ...r, info: false }));
+  if (h.rsi70 && !h.rsi70.crossed) {
+    const o = h.rsi70.overall;
+    rows.push({ key: "rsi70-wait", factor: "底値後のRSI70超え", now: `まだ（底値後の最高 ${h.rsi70.maxRsiSinceTrough ?? "—"}）`, label: `参考：同じ深さ以上の局面で、RSI70を超えたあと底値を割った割合（判定には未使用）`, n: o.n, pHold: o.pBreak == null ? null : Math.round((100 - o.pBreak) * 10) / 10, pBreak: o.pBreak, held: o.held, broke: o.broke, info: true, lowSample: o.n < LOW_SAMPLE_N });
+  }
+  if (h.nextLevelProgression) {
+    const x = h.nextLevelProgression;
+    rows.push({ key: "pace", factor: "下落の速さ", now: `${x.daysElapsed}日で${x.from}%（${PACE_TIER_LABEL[x.paceTier]}）`, label: `参考：次の節目${x.to}%まで下がった割合（判定には未使用）`, n: x.n, pHold: null, pBreak: x.p, held: null, broke: null, info: true, lowSample: x.lowSample });
+  }
+  return rows;
+}
+const skillText = (s) => (s == null ? "—" : `${s >= 0 ? "+" : ""}${Math.round(s * 1000) / 10}%`);
+function EnsembleSplitLine({ ens, large = false }) {
+  return (
+    <div className={`mono ${large ? "text-[12px]" : "text-[11px]"} text-center whitespace-nowrap`}>
+      <span style={{ color: C.teal, fontWeight: 700 }}>底値確定 {ens.pHold}%</span>
+      <span style={{ color: C.textDim }}> / </span>
+      <span style={{ color: C.rust, fontWeight: 700 }}>底割れ {ens.pBreak}%</span>
+      <span style={{ color: C.textMuted }}>（{ens.rows.length}要素を総合）</span>
+    </div>
+  );
+}
+// 今回のDDの毎日の底値判定：その日までのデータだけで判定し直した確率（線）と、その日にダッシュボードが記録した判定（点）
+function BottomDailyChart({ bottom, FULL }) {
+  const h = bottom.hold;
+  const prices = bottom.prices, dates = bottom.dates;
+  const pre = h.applicable ? h.state.pre_ath_idx : -1, last = prices ? prices.length - 1 : -1;
+  const athP = pre >= 0 ? prices[pre] : 0;
+  const from = useMemo(() => { if (pre < 0) return -1; for (let k = pre + 1; k <= last; k++) if ((prices[k] / athP - 1) * 100 <= -3) return k; return -1; }, [pre, last, prices, athP]);
+  const [daily, setDaily] = useState({});
+  const [prog, setProg] = useState(null);
+  const relSig = bottom.bt ? `${bottom.bt.overall.n}|${bottom.bt.calibration?.m ?? 0}` : "none";
+  useEffect(() => {
+    if (from < 0) return;
+    let alive = true;
+    (async () => {
+      const acc = {};
+      for (let k = from; k <= last; k += 10) {
+        if (!alive) return;
+        setProg({ done: k - from, total: last - from + 1 });
+        await new Promise((r) => setTimeout(r, 0));
+        dailyJudgments(prices, bottom.stats, k, Math.min(last, k + 9), { reliability: bottom.bt?.reliability, calibration: bottom.bt?.calibration }).forEach((x) => { acc[x.idx] = x.pHold; });
+      }
+      if (!alive) return;
+      setDaily(acc); setProg(null);
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [from, last, bottom.instKey, relSig]);
+  if (!h.applicable || pre < 0) return null;
+  const recs = new Map(((bottom.mem || {})[ensDateKey(dates[pre])] || []).map((r) => [r.date, r.pHold]));
+  const data = [];
+  for (let k = pre; k <= last; k++) {
+    data.push({ k, date: fmtYMD(FULL[k].date), dd: Math.round((prices[k] / athP - 1) * 10000) / 100, p: daily[k] ?? null, rec: recs.get(ensDateKey(dates[k])) ?? null });
+  }
+  const minDd = Math.min(...data.map((x) => x.dd), -5);
+  const nRec = data.filter((x) => x.rec != null).length;
+  return (
+    <div>
+      <div style={{ width: "100%", height: 260 }}>
+        <ResponsiveContainer>
+          <ComposedChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 4 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={C.borderSoft} />
+            <XAxis dataKey="date" tick={{ fill: C.textMuted, fontSize: 10 }} minTickGap={40} />
+            <YAxis yAxisId="dd" tick={{ fill: C.textMuted, fontSize: 10 }} unit="%" width={44} domain={[Math.floor(minDd), 0]} />
+            <YAxis yAxisId="p" orientation="right" tick={{ fill: C.teal, fontSize: 10 }} unit="%" width={40} domain={[0, 100]} />
+            <Tooltip contentStyle={{ background: C.panel2, border: `1px solid ${C.border}`, fontSize: 11 }} formatter={(v, name) => (v == null ? ["—", name] : [`${v}%`, name])} />
+            <ReferenceLine yAxisId="p" y={50} stroke={C.textDim} strokeDasharray="4 4" />
+            <Area yAxisId="dd" type="monotone" dataKey="dd" name="DD（直前ATHから）" stroke={C.rust} fill={`${C.rust}33`} isAnimationActive={false} dot={false} />
+            <Line yAxisId="p" type="monotone" dataKey="p" name="底値確定の確率（その日までのデータで判定）" stroke={C.teal} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
+            <Line yAxisId="p" type="monotone" dataKey="rec" name="その日に記録した判定" stroke="none" dot={{ r: 3, fill: C.amber, stroke: C.amber }} isAnimationActive={false} />
+            <ReferenceDot yAxisId="dd" x={fmtYMD(FULL[h.state.trough_idx].date)} y={Math.round(h.state.mdd * 100) / 100} r={4} fill={C.rust} stroke={C.white} />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="text-[10px] leading-relaxed" style={{ color: C.textDim }}>
+        赤：直前ATH（{fmtIdxDate(FULL, pre)}）からのDD・赤い点が今の底値（{fmtIdxDate(FULL, h.state.trough_idx)}・{h.state.mdd.toFixed(2)}%）。緑の線：その日までのデータだけで判定し直した「その時点の底値が確定する確率」（今の重み・補正で計算）。
+        橙の点：その日にダッシュボードが記録した判定（{nRec}日分。ダッシュボードを開いた日に記録します）。{prog ? `　計算中… ${Math.round((prog.done / Math.max(1, prog.total)) * 100)}%` : ""}
+      </div>
+    </div>
+  );
+}
+// 判定の精度：過去のDDの答え合わせ（その時点までのデータだけで判定）と、DDごとに記録した毎日の判定の答え合わせ
+function BottomAccuracySection({ bottom, FULL }) {
+  const bt = bottom.bt;
+  const th = "text-left font-normal py-1 px-2", td = "py-1 px-2";
+  if (!bt) return <div className="text-[11px]" style={{ color: C.textDim }}>{bottom.btProg ? `過去のDDで判定の精度を検証しています… ${bottom.btProg.done}/${bottom.btProg.total}（初回とデータ更新の日だけ。計算が終わると重みに反映します）` : "検証の準備中です"}</div>;
+  const epById = new Map((bottom.stats?.episodes || []).map((e) => [e.pre_ath_idx, e]));
+  const memSum = bottom.mem && bottom.prices ? memorySummary(bottom.prices, bottom.dates, bottom.mem) : [];
+  const o = bt.overall;
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="text-[11px] leading-relaxed" style={{ color: C.textMuted }}>
+        過去{bt.episodes.length}回のDD（-5%以上・回復済み）の途中{o.n}時点で、<b style={{ color: C.text }}>その時点までのデータだけ</b>を使って総合判定し、後から答え合わせしました。
+        確率50%以上＝底値確定、50%未満＝底割れと見たときの<b style={{ color: C.teal }}>的中率 {Math.round(o.hitRate * 1000) / 10}%</b>（{o.hits}/{o.n}）。
+        外れ方（ブライア・スコア、小さいほど良い）は総合 {o.brier.toFixed(3)}／基準の要素だけ {o.brierBase.toFixed(3)}。
+        {bt.calibration ? `過去の判定の偏りは補正済み（${bt.calibration.b > 1.05 ? "控えめに出がちだった確率を強める" : bt.calibration.b < 0.95 ? "強気・弱気に出すぎていた確率を弱める" : "ほぼ偏りなし"}）。` : ""}
+      </div>
+      <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
+        <div>
+          <div className="text-[11px] mb-1" style={{ color: C.textDim }}>判定の確率帯ごとの実際（確率どおりに当たっているか）</div>
+          <table className="w-full text-xs mono"><thead><tr style={{ color: C.textDim }}><th className={th}>判定</th><th className={th}>時点数</th><th className={th}>平均の判定</th><th className={th}>実際に底値確定</th></tr></thead>
+            <tbody>{bt.bins.map((b) => (
+              <tr key={b.lo} style={{ borderTop: `1px solid ${C.borderSoft}`, color: C.textMuted }}><td className={td}>{Math.round(b.lo * 100)}〜{Math.round(b.hi * 100)}%</td><td className={td}>{b.n}</td><td className={td}>{b.n ? `${Math.round(b.avgP * 100)}%` : "—"}</td><td className={td} style={{ color: b.n ? C.teal : undefined }}>{b.n ? `${Math.round(b.rate * 100)}%` : "—"}</td></tr>
+            ))}</tbody></table>
+        </div>
+        <div>
+          <div className="text-[11px] mb-1" style={{ color: C.textDim }}>DDごとの記録（ダッシュボードが出した毎日の判定の答え合わせ）</div>
+          {memSum.length === 0 ? <div className="text-[11px]" style={{ color: C.textDim }}>まだ記録はありません。DD中にダッシュボードを開いた日の判定を、DDごとに記録していきます。</div> : (
+            <table className="w-full text-xs mono"><thead><tr style={{ color: C.textDim }}><th className={th}>DD開始（直前ATH）</th><th className={th}>記録</th><th className={th}>平均の判定</th><th className={th}>結果が出た判定</th><th className={th}>的中</th></tr></thead>
+              <tbody>{memSum.map((m) => (
+                <tr key={m.preAth} style={{ borderTop: `1px solid ${C.borderSoft}`, color: C.textMuted }}>
+                  <td className={td}>{m.preAth.replace(/-/g, "/")}</td><td className={td}>{m.n}日（{m.first.date.slice(5).replace("-", "/")}〜{m.last.date.slice(5).replace("-", "/")}）</td>
+                  <td className={td}>{Math.round(m.avgP)}%</td><td className={td}>{m.decided ? `${m.decided}件（底値確定${m.held}）` : "まだ（DD継続中）"}</td>
+                  <td className={td} style={{ color: m.decided ? C.teal : undefined }}>{m.decided ? `${Math.round((m.hits / m.decided) * 100)}%` : "—"}</td>
+                </tr>
+              ))}</tbody></table>
+          )}
+        </div>
+      </div>
+      <div>
+        <div className="text-[11px] mb-1" style={{ color: C.textDim }}>過去のDDごとの答え合わせ（新しい順。各DDの途中{BT_POINTS_PER_EP}時点）</div>
+        <div className="overflow-auto" style={{ maxHeight: 260 }}><table className="w-full text-xs mono"><thead style={{ position: "sticky", top: 0, background: C.panel }}><tr style={{ color: C.textDim }}><th className={th}>直前ATH</th><th className={th}>底値日</th><th className={th}>最終MDD</th><th className={th}>平均の判定</th><th className={th}>実際に底値確定</th><th className={th}>的中</th></tr></thead>
+          <tbody>{[...bt.episodes].reverse().map((x) => { const e = epById.get(x.ep); return (
+            <tr key={x.ep} style={{ borderTop: `1px solid ${C.borderSoft}`, color: C.textMuted }}>
+              <td className={td}>{fmtIdxDate(FULL, x.ep)}</td><td className={td}>{e ? fmtIdxDate(FULL, e.trough_idx) : "—"}</td>
+              <td className={td} style={{ color: e ? depthColor(e.min_dd) : undefined }}>{e ? `${e.min_dd.toFixed(1)}%` : "—"}</td>
+              <td className={td}>{Math.round(x.avgP * 100)}%</td><td className={td}>{Math.round(x.heldRate * 100)}%</td>
+              <td className={td} style={{ color: x.n && x.hits / x.n >= 0.6 ? C.teal : x.n && x.hits / x.n < 0.4 ? C.rust : undefined }}>{x.hits}/{x.n}</td>
+            </tr>
+          ); })}</tbody></table></div>
+      </div>
+    </div>
+  );
+}
+
 function BottomScorePanelBody({ bottom, FULL, instrumentLabel = "VOO", onOpen, large = false, qqqGapStats = null, currentQqqDD = null }) {
   const h = bottom.hold;
   const qqqGapInfo = deriveQqqGapInfo(h, instrumentLabel, qqqGapStats, currentQqqDD);
@@ -6945,10 +7143,10 @@ function BottomScorePanelBody({ bottom, FULL, instrumentLabel = "VOO", onOpen, l
       {h.applicable ? (
         <div className="flex flex-col items-center justify-center gap-2 flex-1 min-h-0">
           <div className="flex flex-col items-center gap-0.5">
-            <HoldProbGauge p={h.tier.pHold ?? 0} size={large ? 190 : 150} />
-            <HoldSplitLine tier={h.tier} large={large} />
+            <HoldProbGauge p={bottom.ens?.pHold ?? h.tier.pHold ?? 0} size={large ? 190 : 150} />
+            {bottom.ens ? <EnsembleSplitLine ens={bottom.ens} large={large} /> : <HoldSplitLine tier={h.tier} large={large} />}
           </div>
-          <div className="text-[10px] text-center leading-snug" style={{ color: C.textDim }}>条件：{h.tier.label}（n={h.tier.n}）<LowSampleBadge n={h.tier.n} /></div>
+          <div className="text-[10px] text-center leading-snug" style={{ color: C.textDim }}>{bottom.ens ? <>{bottom.ens.rows.length}個の要素を総合（重み最大：{bottom.ens.rows.find((r) => r.key === bottom.ens.topKey)?.factor ?? "—"}）{bottom.btProg ? `・過去の精度を検証中 ${bottom.btProg.done}/${bottom.btProg.total}` : bottom.bt ? `・過去の的中率 ${Math.round(bottom.bt.overall.hitRate * 100)}%` : ""}</> : <>条件：{h.tier.label}（n={h.tier.n}）<LowSampleBadge n={h.tier.n} /></>}</div>
           {h.rsiAtTrough != null && <div className="text-[10px] text-center leading-snug" style={{ color: C.textDim }}>RSI(14)：最新 <span style={{ color: rsiColor(h.rsiNow) }}>{h.rsiNow ?? "—"}</span>・底値の日 <span style={{ color: rsiColor(h.rsiAtTrough) }}>{h.rsiAtTrough}</span>・30割れ {h.rsiBreaks > 0 ? `${h.rsiBreaks}回目` : "なし"}</div>}
         </div>
       ) : (
@@ -7046,26 +7244,14 @@ function RecoveryMatrixTable({ matrix }) {
       ))}</tbody></table></div>
   );
 }
-// 底値判定の内訳：いま判定に使っている要素ごとに、今回の値・過去の同じ条件での結果（底値確定→ATH／底割れ）を並べる。
-// 採用（▶）は、上から順にサンプル15件以上を満たす最初の条件。判定に使わない参考の要素（下落の速さ・RSI70未到達）も末尾に出す。
-// compact：ダッシュボードの小さな枠用（要素・今回・確定率の棒だけ）
-function bottomFactorRows(h) {
-  if (!h?.applicable) return [];
-  const rows = h.tiers.map((t) => ({ key: t.label, factor: t.factor ?? t.label, now: t.now ?? "", cond: t.label, n: t.n, pHold: t.pHold, pBreak: t.pBreak, held: t.held, broke: t.broke, adopted: t === h.tier, lowSample: t.lowSample }));
-  if (h.rsi70 && !h.rsi70.crossed) {
-    const o = h.rsi70.overall;
-    rows.push({ key: "rsi70-wait", factor: "底値後のRSI70超え", now: `まだ（底値後の最高 ${h.rsi70.maxRsiSinceTrough ?? "—"}）`, cond: `参考：同じ深さ以上の局面で、RSI70を超えたあと底値を割った割合（判定には未使用）`, n: o.n, pHold: o.pBreak == null ? null : Math.round((100 - o.pBreak) * 10) / 10, pBreak: o.pBreak, held: o.held, broke: o.broke, info: true, lowSample: o.n < LOW_SAMPLE_N });
-  }
-  if (h.nextLevelProgression) {
-    const x = h.nextLevelProgression;
-    rows.push({ key: "pace", factor: "下落の速さ", now: `${x.daysElapsed}日で${x.from}%（${PACE_TIER_LABEL[x.paceTier]}）`, cond: `参考：次の節目${x.to}%まで下がった割合（判定には未使用）`, n: x.n, pHold: x.p == null ? null : Math.round((100 - x.p) * 10) / 10, pBreak: x.p, held: null, broke: null, info: true, lowSample: x.lowSample });
-  }
-  return rows;
-}
-function BottomFactorTable({ h, compact = false, onOpen }) {
-  const rows = bottomFactorRows(h);
+// 底値判定の内訳：いま判定に使っている全ての要素ごとに、今回の値・過去の同じ条件での結果（底値確定→ATH／底割れ）・総合判定での重み・
+// 過去の的中度（基準の要素と比べてどれだけ当たったか）を並べる。判定に使わない参考の要素（下落の速さ・RSI70未到達）も末尾に出す。
+// compact：ダッシュボードの小さな枠用（要素・確定率・重みだけ）
+function BottomFactorTable({ h, ens, compact = false, onOpen }) {
+  const rows = ensembleFactorRows(h, ens);
   if (!rows.length) return <div className="text-[11px] py-3 text-center" style={{ color: C.textDim }}>{h?.reason || "判定対象外です"}</div>;
   const used = rows.filter((r) => !r.info);
+  const maxW = Math.max(...used.map((r) => r.weight), 0.0001);
   const pct = (v) => (v == null ? "—" : `${v}%`);
   const bar = (r) => (
     <div className="flex items-center gap-1 min-w-0">
@@ -7075,15 +7261,23 @@ function BottomFactorTable({ h, compact = false, onOpen }) {
       </div>
     </div>
   );
+  const wBar = (r) => (r.info ? null : (
+    <div className="flex items-center gap-1">
+      <div className="h-1.5 rounded" style={{ width: 46, background: C.panel2 }}><div className="h-1.5 rounded" style={{ width: `${(r.weight / maxW) * 100}%`, background: C.violet ?? C.teal }} /></div>
+      <span className="mono text-[10px]" style={{ color: C.textMuted }}>{Math.round(r.weight * 100)}%</span>
+      <span className="text-[10px]" style={{ color: r.lift > 0.05 ? C.teal : r.lift < -0.05 ? C.rust : C.textDim }} title="基準の確率より上げる（↑）／下げる（↓）">{r.lift > 0.05 ? "↑" : r.lift < -0.05 ? "↓" : "→"}</span>
+    </div>
+  ));
+  const top = used.reduce((a, r) => (!a || r.weight > a.weight ? r : a), null);
   if (compact) return (
-    <div className="h-full flex flex-col gap-1 p-2 cursor-pointer" onClick={onOpen} title="クリックで詳細（要素ごとの過去の結果・過去事例）">
-      <div className="text-[10px]" style={{ color: C.textDim }}>いま<b style={{ color: C.text }}>{used.length}個</b>の要素で判定・採用：<span style={{ color: C.teal }}>{h.tier.factor ?? h.tier.label}</span></div>
+    <div className="h-full flex flex-col gap-1 p-2 cursor-pointer" onClick={onOpen} title="クリックで詳細（要素ごとの過去の結果・重み・的中度・今回のDDの毎日の判定）">
+      <div className="text-[10px]" style={{ color: C.textDim }}><b style={{ color: C.text }}>{used.length}個</b>の要素を総合：<span style={{ color: C.teal, fontWeight: 700 }}>底値確定 {ens.pHold}%</span>（重み最大：{top?.factor}）</div>
       <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-1">
         {rows.map((r) => (
-          <div key={r.key} className="rounded px-1.5 py-1" style={{ background: r.adopted ? `${C.teal}1f` : C.panel2, border: `1px solid ${r.adopted ? C.teal : "transparent"}`, opacity: r.info ? 0.7 : 1 }}>
+          <div key={r.key} className="rounded px-1.5 py-1" style={{ background: C.panel2, opacity: r.info ? 0.7 : 1 }}>
             <div className="flex items-center justify-between gap-1 text-[10px]">
-              <span className="truncate" style={{ color: r.adopted ? C.teal : C.text, fontWeight: r.adopted ? 700 : 400 }}>{r.adopted ? "▶ " : ""}{r.factor}{r.info ? "（参考）" : ""}</span>
-              <span className="mono shrink-0" style={{ color: r.info ? C.textDim : C.teal }}>{r.info && r.key === "pace" ? `下落 ${pct(r.pBreak)}` : `確定 ${pct(r.pHold)}`}<span style={{ color: C.textDim }}>（{r.n}）</span></span>
+              <span className="truncate" style={{ color: C.text }}>{r.factor}{r.info ? "（参考）" : ""}</span>
+              <span className="mono shrink-0" style={{ color: r.info ? C.textDim : C.teal }}>{r.key === "pace" ? `下落 ${pct(r.pBreak)}` : `確定 ${pct(r.pHold)}`}<span style={{ color: C.textDim }}>（{r.n}）</span>{!r.info && <span style={{ color: C.textMuted }}>・重み{Math.round(r.weight * 100)}%</span>}</span>
             </div>
             <div className="text-[9px] truncate" style={{ color: C.textMuted }}>今回：{r.now}</div>
             {bar(r)}
@@ -7095,20 +7289,24 @@ function BottomFactorTable({ h, compact = false, onOpen }) {
   const th = "text-left font-normal py-1 px-2", td = "py-1 px-2";
   return (
     <div>
-      <div className="text-[11px] mb-2" style={{ color: C.textMuted }}>
-        いま<b style={{ color: C.text }}>{used.length}個</b>の要素で判定しています。上から順に、過去の同じ条件のサンプルが{LOW_SAMPLE_N}件以上ある最初の要素（▶）の確率を採用しています。
+      <div className="text-[11px] mb-2 leading-relaxed" style={{ color: C.textMuted }}>
+        いま<b style={{ color: C.text }}>{used.length}個</b>の要素を<b style={{ color: C.text }}>総合して</b>判定しています（総合：<span style={{ color: C.teal, fontWeight: 700 }}>底値確定 {ens.pHold}%</span>）。
+        各要素の確率は、サンプルが少ないほど基準（深さ（前後の区分も含む）・戻し＝{Math.round(ens.p0 * 100)}%）に寄せてから、サンプル数と過去の的中度で重み付けして平均し、{ens.calibrated ? "過去の判定の偏りを補正しています。" : "過去の判定の検証が終わると、的中度での重み付けと偏りの補正も加わります。"}
+        過去の的中度＝過去のDDの途中で、その時点までのデータだけで判定したとき、基準の要素より当たった（＋）／外れた（−）度合い。
       </div>
       <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr style={{ color: C.textDim }}>
-        <th className={th}>判定要素</th><th className={th}>今回</th><th className={th}>過去の同じ条件</th><th className={th}>n</th><th className={th}>底値確定→ATH</th><th className={th}>底割れ</th><th className={th} style={{ width: 120 }} />
+        <th className={th}>判定要素</th><th className={th}>今回</th><th className={th}>過去の同じ条件</th><th className={th}>n</th><th className={th}>底値確定→ATH</th><th className={th}>底割れ</th><th className={th}>重み</th><th className={th}>過去の的中度</th><th className={th} style={{ width: 110 }} />
       </tr></thead>
         <tbody>{rows.map((r) => (
-          <tr key={r.key} style={{ borderTop: `1px solid ${C.borderSoft}`, color: r.adopted ? C.text : C.textMuted, background: r.adopted ? `${C.teal}14` : undefined, opacity: r.info ? 0.75 : 1 }}>
-            <td className={td} style={{ fontWeight: r.adopted ? 700 : 400, color: r.adopted ? C.teal : undefined, whiteSpace: "nowrap" }}>{r.adopted ? "▶ " : ""}{r.factor}{r.info ? "（参考）" : ""}</td>
+          <tr key={r.key} style={{ borderTop: `1px solid ${C.borderSoft}`, color: C.textMuted, background: r === top ? `${C.teal}10` : undefined, opacity: r.info ? 0.75 : 1 }}>
+            <td className={td} style={{ whiteSpace: "nowrap", color: r.info ? undefined : C.text }}>{r.factor}{r.info ? "（参考）" : ""}</td>
             <td className={td} style={{ color: C.text }}>{r.now}</td>
-            <td className={td} style={{ fontSize: 10 }}>{r.cond}</td>
+            <td className={td} style={{ fontSize: 10 }}>{r.label}</td>
             <td className={`${td} mono`}>{r.n}<LowSampleBadge n={r.n} /></td>
             <td className={`${td} mono`} style={{ color: r.info ? undefined : C.teal }}>{r.key === "pace" ? "—" : `${pct(r.pHold)}${r.held != null ? `（${r.held}）` : ""}`}</td>
             <td className={`${td} mono`} style={{ color: r.info ? undefined : C.rust }}>{r.key === "pace" ? `下落 ${pct(r.pBreak)}` : `${pct(r.pBreak)}${r.broke != null ? `（${r.broke}）` : ""}`}</td>
+            <td className={td}>{wBar(r)}</td>
+            <td className={`${td} mono`} style={{ color: r.skill == null ? C.textDim : r.skill >= 0 ? C.teal : C.rust }}>{r.info ? "" : skillText(r.skill)}</td>
             <td className={td}>{bar(r)}</td>
           </tr>
         ))}</tbody></table></div>
@@ -7140,12 +7338,19 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
   // 既定は底値日の新しい順（従来の [...samples].reverse() と同じ並び）。ヘッダークリックで列・昇降順を切り替える。
   const [caseSort, setCaseSort] = useState({ key: "troughDate", dir: "desc" });
   const toggleCaseSort = (key) => setCaseSort((prev) => (prev.key === key ? { key, dir: prev.dir === "desc" ? "asc" : "desc" } : { key, dir: "desc" }));
+  // 過去事例を見る要素（既定＝総合判定で重みが最も大きい要素）
+  const ens = bottom.ens;
+  const [caseKey, setCaseKey] = useState(null);
+  const caseRow = ens ? (ens.rows.find((r) => r.key === caseKey) ?? ens.rows.find((r) => r.key === ens.topKey) ?? null) : null;
+  const caseTier = caseRow ? { label: caseRow.label, n: caseRow.n, held: caseRow.held, broke: caseRow.broke, samples: caseRow.samples } : (h.applicable ? h.tier : null);
   const sortedCases = useMemo(() => {
-    if (!h.applicable) return [];
+    if (!h.applicable || !caseTier) return [];
     const getter = BOTTOM_CASE_SORT_COLS[caseSort.key].get;
     const sign = caseSort.dir === "asc" ? 1 : -1;
-    return [...h.tier.samples].sort((a, b) => sign * (getter(a, h) - getter(b, h)));
-  }, [h, caseSort]);
+    return [...caseTier.samples].sort((a, b) => sign * (getter(a, h) - getter(b, h)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [h, caseSort, caseTier?.samples]);
+  const med = (xs) => { const v = [...xs].sort((a, b) => a - b); return v.length ? v[Math.floor((v.length - 1) / 2)] : null; };
   const caseSortTh = (key) => {
     const col = BOTTOM_CASE_SORT_COLS[key];
     const active = caseSort.key === key;
@@ -7160,7 +7365,7 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
       {h.applicable ? (
         <>
           <div className="grid gap-6" style={{ gridTemplateColumns: "minmax(0,300px) minmax(0,1fr)" }}>
-            <div className="flex flex-col items-center gap-1"><HoldProbGauge p={h.tier.pHold ?? 0} size={220} /><HoldSplitLine tier={h.tier} /><span className="text-[10px] text-center" style={{ color: C.textDim }}>この底値を割らずにATHを更新する確率</span></div>
+            <div className="flex flex-col items-center gap-1"><HoldProbGauge p={ens?.pHold ?? h.tier.pHold ?? 0} size={220} />{ens ? <EnsembleSplitLine ens={ens} /> : <HoldSplitLine tier={h.tier} />}<span className="text-[10px] text-center" style={{ color: C.textDim }}>この底値を割らずにATHを更新する確率（全ての要素を総合）</span></div>
             <div className="flex flex-col gap-3 min-w-0">
               <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
                 {[
@@ -7178,8 +7383,9 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
                 ))}
               </div>
               <div className="text-[11px] leading-relaxed" style={{ color: C.textMuted }}>
-                採用条件「{h.tier.label}」に当てはまる過去{h.tier.n}件のうち、{h.tier.held}件はその底値を割らずにATHを更新しました（ATH更新まで中央値{h.medianDaysToAth ?? "—"}営業日）。
-                {h.tier.broke > 0 ? `${h.tier.broke}件は底値を割り（割るまで中央値${h.medianDaysToBreak}営業日）、最終MDDは ${h.breakDistribution.filter((b) => b.count).map((b) => `${b.label}:${b.count}件`).join(" / ")} でした。` : "底値を割ったケースはありません。"}
+                {ens ? <>{ens.rows.length}個の要素を総合した判定です。重みが最も大きい要素「{caseRow?.factor}」の条件（{caseRow?.label}）では、</> : <>採用条件「{h.tier.label}」では、</>}
+                過去{caseTier.n}件のうち{caseTier.held}件がその底値を割らずにATHを更新しました（ATH更新まで中央値{med(caseTier.samples.filter((x) => x.held).map((x) => x.days_to_ath)) ?? "—"}営業日）。
+                {caseTier.broke > 0 ? `${caseTier.broke}件は底値を割りました（割るまで中央値${med(caseTier.samples.filter((x) => !x.held).map((x) => x.days_to_break))}営業日）。` : "底値を割ったケースはありません。"}
               </div>
               {h.nextLevelProgression && (
                 <div className="text-[11px] leading-relaxed" style={{ color: C.textMuted }}>
@@ -7190,12 +7396,20 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
           </div>
 
           <div>
-            {sectionTitle("判定の内訳：要素ごとの過去の結果と今回", "（▶が採用している要素）")}
-            <BottomFactorTable h={h} />
+            {sectionTitle("判定の内訳：要素ごとの過去の結果・重み・的中度と今回", "（全ての要素を総合して判定）")}
+            <BottomFactorTable h={h} ens={ens} />
           </div>
 
           <div>
-            {sectionTitle("採用条件に当てはまった過去事例", `（見出しクリックで並べ替え・${h.tier.n}件）`)}
+            <div className="flex items-center gap-2 flex-wrap mb-2">
+              <span className="text-xs" style={{ color: C.textDim }}>採用条件に当てはまった過去事例</span>
+              {ens && (
+                <select value={caseRow?.key ?? ""} onChange={(e) => setCaseKey(e.target.value)} className="text-[11px] px-1 py-0.5 rounded" style={{ background: C.panel2, color: C.text, border: `1px solid ${C.borderSoft}` }} title="過去事例を見る要素">
+                  {ens.rows.map((r) => <option key={r.key} value={r.key}>{r.factor}（{r.n}件・重み{Math.round(r.weight * 100)}%{r.key === ens.topKey ? "・最大" : ""}）</option>)}
+                </select>
+              )}
+              <span className="text-xs" style={{ color: C.textDim }}>（見出しクリックで並べ替え・{caseTier.n}件）</span>
+            </div>
             <div className="overflow-auto" style={{ maxHeight: 320 }}><table className="w-full text-xs mono"><thead style={{ position: "sticky", top: 0, zIndex: 1, background: C.panel }}><tr style={{ color: C.textDim }}>
               {caseSortTh("preAth")}{caseSortTh("troughDate")}{caseSortTh("mdd")}{caseSortTh("recovery")}{caseSortTh("rsi")}{caseSortTh("rsiBreaks")}{caseSortTh("result")}{caseSortTh("days")}{caseSortTh("finalMdd")}
             </tr>
@@ -7207,7 +7421,7 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
                 <td className={td}>{(Math.max(0, Math.min(1, h.state.recovery_ratio)) * 100).toFixed(0)}%</td>
                 <td className={td} style={{ color: rsiColor(h.rsiAtTrough) }}>{h.rsiAtTrough ?? "—"}</td>
                 <td className={td}>{h.rsiBreaks > 0 ? `${h.rsiBreaks}回目` : "なし"}</td>
-                <td className={td} style={{ color: C.amber }}>判定中（底値{h.tier.pHold ?? "—"}%で確定）</td>
+                <td className={td} style={{ color: C.amber }}>判定中（総合 底値確定{ens?.pHold ?? h.tier.pHold ?? "—"}%）</td>
                 <td className={td}>底値から{h.state.days_since_trough}日</td>
                 <td className={td} style={{ color: depthColor(h.state.latest_dd) }}>最新DD {h.state.latest_dd.toFixed(1)}%</td>
               </tr>
@@ -7224,8 +7438,20 @@ function BottomScoreModalContent({ bottom, FULL, instrumentLabel = "VOO", qqqGap
                 </tr>
               ))}</tbody></table></div>
           </div>
+
+          <div>
+            {sectionTitle("今回のDDの毎日の底値判定", "（DD-3%に届いた日から今日まで）")}
+            <BottomDailyChart bottom={bottom} FULL={FULL} />
+          </div>
         </>
       ) : (<div className="text-xs py-6 text-center" style={{ color: C.textDim }}>{h.reason}</div>)}
+
+      {bottom.prices && (
+        <div>
+          {sectionTitle("判定の精度：後からの答え合わせ", "（過去のDDでの検証と、DDごとに記録した毎日の判定。結果は以降の重み・補正に反映）")}
+          <BottomAccuracySection bottom={bottom} FULL={FULL} />
+        </div>
+      )}
 
       <div>
         {sectionTitle("参考：深度バケット別 基礎統計", "（解消済みエピソードのみ）")}
@@ -7658,7 +7884,7 @@ function MobileBottomScorePage({ bottom, FULL, instrumentLabel = "VOO", bottomIn
             : <span className="text-[10px] whitespace-nowrap" style={{ color: C.textDim }}>詳細 ›</span>}
         </div>
         {tab === "factors"
-          ? <div className="flex-1 min-h-0"><BottomFactorTable h={bottom.hold} compact onOpen={onOpen} /></div>
+          ? <div className="flex-1 min-h-0"><BottomFactorTable h={bottom.hold} ens={bottom.ens} compact onOpen={onOpen} /></div>
           : tab === "score"
           ? <div className="flex-1 min-h-0"><BottomScorePanelBody bottom={bottom} FULL={FULL} instrumentLabel={instrumentLabel} onOpen={onOpen} large qqqGapStats={qqqGapStats} currentQqqDD={currentQqqDD} /></div>
           : <div className="flex-1 min-h-0"><YearForecastPanelBody forecast={forecast} forecastYear={forecastYear} history={history} forecastPath={forecastPath} basePrice={basePrice} onOpen={onOpenForecast} large /></div>}
@@ -9681,9 +9907,11 @@ export default function DDDashboard() {
   }, [goldSeries, hydrated]);
   // VOO底値判定パネル・モーダルで実際に表示する側（QQQ未取込時はVOOに自動フォールバック）。
   const activeBottomInstrument = bottomScoreInstrument === "qqq" && bottomQqq ? "qqq" : "voo";
-  const activeBottom = activeBottomInstrument === "qqq" ? bottomQqq : bottom;
+  const activeBottomBase = activeBottomInstrument === "qqq" ? bottomQqq : bottom;
   const activeBottomFull = activeBottomInstrument === "qqq" ? dQqq.FULL : d.FULL;
   const activeBottomLabel = activeBottomInstrument === "qqq" ? "QQQ" : "VOO";
+  // 全ての要素を総合した底値判定（過去の的中度での重み付け・補正、DDごとの毎日の判定の記録）。lib/bottomEnsemble.ts
+  const activeBottom = useBottomEnsemble(activeBottomBase, activeBottomFull, activeBottomLabel, hydrated && dataSource !== "seed");
   // 年騰落率予測：底値判定と同じくSP500全履歴（d.FULL）を使う（lib/yearForecast.ts）。直近10年平均・前年類似年の
   // 翌年平均・大統領サイクル平均・当年月末時点類似年、の4指標を、各指標の過去の予測精度（符号一致率）で重み付けして
   // 統合する。rawSeriesが更新されるたびにd.FULLが作り直されるため、自動的に再計算される。
@@ -10172,7 +10400,7 @@ export default function DDDashboard() {
                 className="h-full"
               >
                 {bottomPanelTab === "factors"
-                  ? <BottomFactorTable h={activeBottom.hold} compact onOpen={() => setModal({ type: "bottomScore" })} />
+                  ? <BottomFactorTable h={activeBottom.hold} ens={activeBottom.ens} compact onOpen={() => setModal({ type: "bottomScore" })} />
                   : bottomPanelTab === "score"
                   ? <BottomScorePanelBody bottom={activeBottom} FULL={activeBottomFull} instrumentLabel={activeBottomLabel} onOpen={() => setModal({ type: "bottomScore" })} qqqGapStats={qqqGapStats} currentQqqDD={dQqq?.currentDD ?? null} />
                   : <YearForecastPanelBody forecast={yearForecast} forecastYear={forecastYear} history={yearForecastHistory} forecastPath={yearForecastChartPath} basePrice={thisYearStartPrice} onOpen={() => setModal({ type: "yearForecast" })} />}

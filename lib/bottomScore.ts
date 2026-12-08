@@ -244,6 +244,18 @@ export function buildStatsTable(prices: number[], dates?: (Date | string)[]): St
   };
 }
 
+/** 底値判定（computeMddHoldProbability）に要る統計だけを作る（過去の判定の検証で何度も作るため、使わない表は省く） */
+export function buildHoldStats(prices: number[], dates?: (Date | string)[]): StatsTable {
+  const episodes = detectEpisodes(prices, dates);
+  return {
+    n: prices.length, episodes, depthStats: [], levelProgression: [], reboundTable: [], transitionDays: [], crashFrequency: [],
+    recoveryMatrix: computeRecoveryMatrix(prices, undefined, episodes),
+    descentPaceProgression: computeLevelProgressionByPace(prices, undefined, episodes),
+    recoveryMatrixByPace: computeRecoveryMatrixByPace(prices, undefined, episodes),
+    depthBucket: () => null,
+  };
+}
+
 /* ---------------- 3. 底値（MDD）確定確率 ---------------- */
 // 底値＝DD-3%を越えた下落局面における、その時点までの最大下落（MDD）の日。
 // 「現在のMDDがこの局面の底値として確定し、それを割らずにATHを更新する」確率を、過去の似た状況から算出する。
@@ -608,8 +620,8 @@ export function computeRecoveryMatrixByPace(prices: number[], levels: number[] =
 }
 
 export type HoldTier = {
-  /** 判定要素の名前と、今回の値（ダッシュボードの「判定の内訳」に出す） */
-  factor?: string; now?: string;
+  /** 判定要素の名前と、今回の値（ダッシュボードの「判定の内訳」に出す）。key は要素ごとに変わらない名前（的中度の記録・総合判定の重みに使う） */
+  factor?: string; now?: string; key?: string;
   label: string; cond: HoldCondition; n: number; held: number; broke: number;
   pHold: number | null; pBreak: number | null; lowSample: boolean; samples: HoldSample[];
 };
@@ -683,23 +695,23 @@ export function computeMddHoldProbability(prices: number[], stats: StatsTable, s
     };
   }
   // 判定要素の名前と今回の値を付ける（ダッシュボードの「判定の内訳」用）
-  const F = (t: HoldTier, factor: string, now: string): HoldTier => Object.assign(t, { factor, now });
+  const F = (t: HoldTier, factor: string, now: string, key: string): HoldTier => Object.assign(t, { factor, now, key });
   const mddNow = `MDD ${state.mdd.toFixed(1)}%`;
   const tiers = [
-    F(tierOf(`MDD ${b.label}・戻し${rl}以上・底値から${dts}日以上`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: dts }, prices, stats.episodes), "深さ・戻し・底値からの日数", `${mddNow}・戻し${rl}・底値から${dts}日`),
-    ...(band ? [F(tierOf(`MDD ${b.label}・戻し${rl}以上・底値のRSI ${band.label}`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0, troughRsiMin: band.min, troughRsiMax: band.max }, prices, stats.episodes, rsi), "底値の日のRSI", `RSI ${rsiAtTrough}（${band.label.replace(/（.*）$/, "")}）`)] : []),
+    F(tierOf(`MDD ${b.label}・戻し${rl}以上・底値から${dts}日以上`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: dts }, prices, stats.episodes), "深さ・戻し・底値からの日数", `${mddNow}・戻し${rl}・底値から${dts}日`, "depthRecDays"),
+    ...(band ? [F(tierOf(`MDD ${b.label}・戻し${rl}以上・底値のRSI ${band.label}`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0, troughRsiMin: band.min, troughRsiMax: band.max }, prices, stats.episodes, rsi), "底値の日のRSI", `RSI ${rsiAtTrough}（${band.label.replace(/（.*）$/, "")}）`, "troughRsi")] : []),
     // DD開始後、今が何回目のRSI30割れか（同じ回数だった過去の時点に絞る）
-    ...(rsiNow != null ? [F(tierOf(`MDD ${b.label}・戻し${rl}以上・DD開始後${rsiBreaksLabel(breaks)}`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0, rsiBreaks: breaks }, prices, stats.episodes, rsi), "RSI30割れの回数", breaks > 0 ? `DD開始後${breaks}回目` : "まだ30を割っていない")] : []),
+    ...(rsiNow != null ? [F(tierOf(`MDD ${b.label}・戻し${rl}以上・DD開始後${rsiBreaksLabel(breaks)}`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0, rsiBreaks: breaks }, prices, stats.episodes, rsi), "RSI30割れの回数", breaks > 0 ? `DD開始後${breaks}回目` : "まだ30を割っていない", "rsiBreaks")] : []),
     // 底値後のRSI70超え（今回すでに超えていれば、同じ深さ以上の局面で、RSI70超えの時点の戻し率が同じ区分だった過去に絞る）
-    ...(rsi70Tier ? [F(rsi70Tier, "底値後のRSI70超え", `RSI70超え・その時の戻し${Math.round((r70Recov ?? 0) * 100)}%`)] : []),
-    F(tierOf(`MDD ${b.label}・戻し${rl}以上`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0 }, prices, stats.episodes), "深さ・戻し", `${mddNow}・戻し${rl}`),
-    F(tierOf(`MDD ${wide.upper}〜${wide.lower === -Infinity ? "" : wide.lower}%（隣接バケット含む）・戻し${rl}以上`, { mddUpper: wide.upper, mddLower: wide.lower, minRecovery: r, minDaysSinceTrough: 0 }, prices, stats.episodes), "深さ（前後の区分も含む）・戻し", `${mddNow}・戻し${rl}`),
+    ...(rsi70Tier ? [F(rsi70Tier, "底値後のRSI70超え", `RSI70超え・その時の戻し${Math.round((r70Recov ?? 0) * 100)}%`, "rsi70")] : []),
+    F(tierOf(`MDD ${b.label}・戻し${rl}以上`, { mddUpper: b.upper, mddLower: b.lower, minRecovery: r, minDaysSinceTrough: 0 }, prices, stats.episodes), "深さ・戻し", `${mddNow}・戻し${rl}`, "depthRec"),
+    F(tierOf(`MDD ${wide.upper}〜${wide.lower === -Infinity ? "" : wide.lower}%（隣接バケット含む）・戻し${rl}以上`, { mddUpper: wide.upper, mddLower: wide.lower, minRecovery: r, minDaysSinceTrough: 0 }, prices, stats.episodes), "深さ（前後の区分も含む）・戻し", `${mddNow}・戻し${rl}`, "depthRecWide"),
   ];
   const rec = currentRecoveryStep(state, PROGRESSION_LEVELS);
   const recCell = rec ? stats.recoveryMatrix.find((c) => c.fromLevel === rec.fromLevel && c.steps === rec.steps) : undefined;
   if (recCell) {
     tiers.unshift({
-      factor: "節目からの回復段階", now: `節目${rec!.fromLevel}%から${rec!.steps}段階回復（${recCell.toLevel}%まで）`,
+      key: "recStep", factor: "節目からの回復段階", now: `節目${rec!.fromLevel}%から${rec!.steps}段階回復（${recCell.toLevel}%まで）`,
       label: `節目 ${rec!.fromLevel}%・${rec!.steps}段階回復（${recCell.toLevel}%）`,
       cond: { mddUpper: rec!.fromLevel, mddLower: rec!.fromLevel - 5, minRecovery: NaN, minDaysSinceTrough: 0 },
       n: recCell.occurrences, held: recCell.bottomHeld, broke: recCell.occurrences - recCell.bottomHeld,
@@ -743,7 +755,7 @@ export function computeMddHoldProbability(prices: number[], stats: StatsTable, s
         if (cell) {
           recoveryPaceInfo = { fromLevel: rec!.fromLevel, steps: rec!.steps, daysElapsed, paceTier, cutMedian: cell.cutMedian };
           tiers.unshift({
-            factor: "回復の速さ", now: `${cell.toLevel}%まで${daysElapsed}日（${PACE_TIER_LABEL[paceTier]}）`,
+            key: "recPace", factor: "回復の速さ", now: `${cell.toLevel}%まで${daysElapsed}日（${PACE_TIER_LABEL[paceTier]}）`,
             label: `節目 ${rec!.fromLevel}%・${rec!.steps}段階回復（${cell.toLevel}%）・回復${daysElapsed}日（${PACE_TIER_LABEL[paceTier]}）`,
             cond: { mddUpper: rec!.fromLevel, mddLower: rec!.fromLevel - 5, minRecovery: NaN, minDaysSinceTrough: 0 },
             n: cell.occurrences, held: cell.bottomHeld, broke: cell.occurrences - cell.bottomHeld,
