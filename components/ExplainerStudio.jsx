@@ -2146,6 +2146,56 @@ export default function ExplainerStudio() {
   const chooseExportFolder = async () => { const h = await pickFolder(exportChannel); if (h) setExportFolder(h); return h; };
   const [exportNote, setExportNote] = useState("");
 
+  // ---------------- 作業を中断して保存 ----------------
+  // 機能の追加で起動し直すときや、長く作業を中断するときに押す。進行中の処理（台本の作成・検索・プレビュー）を止め、
+  // 今の台本・テーマ・参考情報・設定をこの端末に保存し直し、台本の控えをPCのフォルダにも残す（「最近開いた台本」から戻せる）。
+  // 見ていた場面・再生位置・画面の位置も覚えておき、次に開いたときにそこへ戻す（1回だけ）。
+  const RESUME_KEY = "explainer-resume-v1";
+  const [suspendBusy, setSuspendBusy] = useState(false);
+  const [suspendMsg, setSuspendMsg] = useState("");
+  const [resumeNote, setResumeNote] = useState("");
+  const suspendAndSave = async () => {
+    if (isExporting) { alert("書き出し（録画）中は中断できません。書き出しが終わってから押してください。"); return; }
+    if (genBusy && !confirm("台本を作成中です。中断すると、作成中の台本は保存されません（今のテーマ・参考情報・台本は保存します）。中断しますか？")) return;
+    setSuspendBusy(true); setSuspendMsg("");
+    try {
+      try { abortRef.current?.abort(); } catch (e) { /* 無視 */ }
+      try { researchAbortRef.current?.abort(); } catch (e) { /* 無視 */ }
+      try { bulkAiAbortRef.current?.abort(); } catch (e) { /* 無視 */ }
+      if (isPlayingRef.current || playPrep) handlePause();
+      // この端末に保存（ふだんも自動で保存しているが、念のため今の状態で保存し直す）
+      try {
+        if (project) localStorage.setItem(PROJECT_KEY, JSON.stringify(project));
+        localStorage.setItem(RESUME_KEY, JSON.stringify({ at: Date.now(), projectKey: project ? `${project.createdAt}|${project.videoTitle}` : null, format, seekPos: seekPosRef.current ?? 0, scrollY: window.scrollY, inputOpen }));
+      } catch (e) { /* 容量超過などは無視 */ }
+      // PCのフォルダにも控えを残す（ブラウザの保存が消えても「最近開いた台本」から戻せる）
+      let backed = false;
+      if (project) { try { await backupProject(project, { theme: topic, mode }); backed = true; setDraftReloadKey((k) => k + 1); } catch (e) { /* サーバーが止まっていてもブラウザには保存済み */ } }
+      const t = new Date();
+      setSuspendMsg(`${t.getHours()}:${String(t.getMinutes()).padStart(2, "0")} に保存しました${backed ? "（台本の控えはPCの「最近開いた台本」にも残しました）" : project ? "（ローカルAIサーバーに接続できず、PCへの控えは残せませんでした。ブラウザには保存済みです）" : ""}。このまま画面を閉じたり、起動し直したりしても大丈夫です。次に開くと、見ていた場面から再開します。`);
+    } finally { setSuspendBusy(false); }
+  };
+  // 次に開いたとき：前回「作業を中断して保存」した台本と同じなら、見ていた形式・場面・画面の位置に戻す（1回だけ）
+  const resumeDoneRef = useRef(false);
+  useEffect(() => {
+    if (resumeDoneRef.current || !project) return;
+    resumeDoneRef.current = true;
+    let info = null;
+    try { info = JSON.parse(localStorage.getItem(RESUME_KEY) || "null"); localStorage.removeItem(RESUME_KEY); } catch (e) { return; }
+    if (!info || info.projectKey !== `${project.createdAt}|${project.videoTitle}`) return;
+    if (info.format === "short" || info.format === "long") setFormat(info.format);
+    setInputOpen(!!info.inputOpen);
+    setTimeout(() => {
+      const v = Math.min(1, Math.max(0, Number(info.seekPos) || 0));
+      seekPosRef.current = v; setSeekPos(v);
+      try { rendererRef.current?.draw(v); updateSceneProgress(v); } catch (e) { /* 無視 */ }
+      if (Number.isFinite(info.scrollY)) window.scrollTo({ top: info.scrollY });
+    }, 900);
+    const d = new Date(info.at);
+    setResumeNote(`${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")} に「作業を中断して保存」したところから再開しました。`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project]);
+
   // ---------------- 新しい動画を作る（リセット） ----------------
   // テーマ・追加の指示・参考情報・台本・場面に追加した画像を消して、最初の状態に戻す。
   // 声・アバター・背景・BGM・長さ・視聴者・保存先フォルダなどの「いつもの設定」は残す。
@@ -2728,6 +2778,7 @@ export default function ExplainerStudio() {
           <h1 className="text-base font-bold">ニュース・キーワード解説動画</h1>
           <span className="text-[11px]" style={{ color: C.textDim }}>長尺（16:9）＋宣伝用ショート（9:16）</span>
           <div className="ml-auto flex items-center gap-2">
+            <button onClick={suspendAndSave} disabled={suspendBusy || isExporting} title="進行中の処理（台本の作成・検索・プレビュー）を止めて、今の状態を保存します。機能の追加で起動し直すときや、長く作業を中断するときに押してください（次に開くと、見ていた場面から再開します）" className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={{ ...btn("primary"), opacity: suspendBusy || isExporting ? 0.5 : 1 }}><Pause size={11} /> {suspendBusy ? "保存中…" : "作業を中断して保存"}</button>
             {project && <button onClick={saveProjectFile} className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={btn()}><Download size={11} /> 台本を保存</button>}
             <button onClick={handleReset} disabled={genBusy || isExporting} title="テーマ・参考情報・台本を消して、新しい動画を作り始めます（声・アバター等の設定は残ります）" className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={{ ...btn(), color: C.amber, borderColor: C.amber + "88", opacity: genBusy || isExporting ? 0.5 : 1 }}><Plus size={11} /> 新しい動画を作る</button>
             <label className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={btn()}><Upload size={11} /> 台本を開く
@@ -2735,6 +2786,12 @@ export default function ExplainerStudio() {
             </label>
           </div>
         </header>
+        {(suspendMsg || resumeNote) && (
+          <div className="rounded-lg px-3 py-2 text-[11px] flex items-center gap-2" style={{ background: `${C.teal}1a`, border: `1px solid ${C.teal}66`, color: C.text }}>
+            <Check size={12} style={{ color: C.teal }} /><span className="flex-1">{suspendMsg || resumeNote}</span>
+            <button onClick={() => { setSuspendMsg(""); setResumeNote(""); }} style={{ background: "none", border: "none", color: C.textDim, cursor: "pointer" }}><X size={12} /></button>
+          </div>
+        )}
         <DraftPanel reloadKey={draftReloadKey} C={C} disabled={genBusy || isExporting} minutes={targetMinutes} onOpen={openDraft} hasProject={!!project} onSaveProfile={saveProfileForDrafts} onBackup={() => backupProject(project, { theme: topic, mode })} imageSettings={{ enabled: imgAutoEnabled, share: imgShare, aiShare: imgAiShare, bgShare, style: imageStyleHint }} />
 
         {/* ---------- 入力 ---------- */}
