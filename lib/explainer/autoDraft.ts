@@ -5,7 +5,7 @@ import { listImages, putImage } from './imageStore';
 export interface DraftKeyword { theme: string; mode: 'news' | 'keyword'; urgent?: boolean; note?: string }
 export interface DraftSchedule { enabled: boolean; count: number; time: string; keywords: DraftKeyword[]; minutes?: number; /** 作る曜日（0＝日〜6＝土。無ければ毎日） */ days?: number[]; name?: string; /** 2つ目以降の定期の作成（昼など。lib/explainer/draftSlots.ts） */ extra?: { id: string; name: string; enabled: boolean; time: string; days: number[]; count: number; genres: string[]; keywords: DraftKeyword[] }[]; /** 自動で選ぶテーマのジャンル（autoDraftTheme.ts の THEME_GENRES の key。空＝全ジャンルからシャッフル） */ genres?: string[]; /** アバター（人物）の表示。false＝人物を出さず、スライドを全画面で表示（無ければ表示） */ avatar?: boolean }
 export interface DraftMeta { id: string; theme: string; mode: string; title: string; scenes: number; createdAt: number; source: 'reserved' | 'auto' | 'sequel' | 'backup' | string; /** 取り込み済み（drafts/imported）のフォルダ名と、取り込んだ時刻 */ dir?: string; importedAt?: number; images?: { id: string; name: string; caption?: string; credit?: unknown; createdAt: number; type: string }[] }
-export interface DraftStatus { state: 'idle' | 'running' | 'done' | 'error'; startedAt?: number; finishedAt?: number; message?: string; step?: string; stepAt?: number; run?: string; results?: { theme: string; ok: boolean; error?: string }[] }
+export interface DraftStatus { state: 'idle' | 'running' | 'done' | 'error'; startedAt?: number; /** 今作っているテーマを始めた時刻・何回目の作成か（止まって作り直すと2） */ themeStartedAt?: number; attempt?: number; finishedAt?: number; message?: string; step?: string; stepAt?: number; run?: string; results?: { theme: string; ok: boolean; error?: string }[] }
 
 const base = () => `${getTtsBaseUrl()}/api/drafts`;
 async function post(body: unknown) {
@@ -24,6 +24,8 @@ export async function getDraftState(): Promise<{ schedule: DraftSchedule; histor
 }
 export const saveDraftSchedule = (schedule: DraftSchedule, register = true) => post({ action: 'schedule', schedule, register });
 export const saveDraftStatus = (status: DraftStatus) => post({ action: 'status', status });
+/** 「すぐ作成」の予約を、10分ごとの予約チェックを待たずに裏で作り始める（作成中なら running: true。終わったあと続けて作られる） */
+export const startUrgentDrafts = (): Promise<{ started: boolean; running?: boolean; message?: string }> => post({ action: 'runUrgent' });
 export const addDraftHistory = (entries: Omit<DraftHistory, 'id'>[]) => post({ action: 'history', entries });
 export const setHistorySequel = (id: string, sequel: boolean) => post({ action: 'historySequel', id, sequel });
 export const deleteHistory = (id: string) => post({ action: 'historyDelete', id });

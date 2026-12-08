@@ -85,6 +85,23 @@ function registerOne(taskName, slot, c) {
   });
 }
 
+/**
+ * 「すぐ作成」の予約を、10分ごとの予約チェックを待たずに作り始める（auto-draft.mjs --urgent を裏で起動する）。
+ * 読み上げサーバーを起動し直したとき（起動用バッチが前のサーバーの画面ごと閉じる）に一緒に止まらないよう、
+ * サーバーの子プロセスにせず、Windowsに別の処理として起動してもらう（Win32_Process.Create）。
+ */
+let lastUrgentKick = 0;
+function kickUrgent() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') { resolve({ ok: false, error: 'Windows専用' }); return; }
+    const root = path.join(__dirname, '..');
+    const q = (s) => String(s).replace(/'/g, "''");
+    const cmdLine = `wscript.exe "${root}\\scripts\\run-hidden.vbs" "${process.execPath}" "${root}\\scripts\\auto-draft.mjs" --urgent`;
+    const script = `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${q(cmdLine)}'; CurrentDirectory = '${q(root)}' }; if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create: $($r.ReturnValue)" }`;
+    execFile('powershell', ['-NoProfile', '-Command', script], { windowsHide: true }, (err, out, errOut) => resolve(err ? { ok: false, error: String(errOut || err.message).slice(0, 300) } : { ok: true }));
+  });
+}
+
 async function listDrafts() {
   let names = [];
   try { names = await fs.readdir(PENDING); } catch { return []; }
@@ -359,6 +376,18 @@ async function handleDrafts(req, res, pathname, deps) {
         return true;
       }
       case 'status': await writeJson(path.join(ROOT, 'status.json'), b.status || {}); send(res, 200, { ok: true }); return true;
+      case 'runUrgent': {
+        const st = await readJson(path.join(ROOT, 'status.json'), {});
+        if (st && st.state === 'running' && st.startedAt && Date.now() - st.startedAt < 2 * 3600000) { send(res, 200, { started: false, running: true, message: 'ほかの動画を作成中です。終わったら続けて作ります' }); return true; }
+        const sch = await getSchedule();
+        if (!(sch.keywords || []).some((k) => k && k.urgent)) { send(res, 200, { started: false, message: '「すぐ作成」の予約がありません' }); return true; }
+        if (Date.now() - lastUrgentKick < 90000) { send(res, 200, { started: true, message: '開始しています' }); return true; }
+        lastUrgentKick = Date.now();
+        const r = await kickUrgent();
+        if (!r.ok) lastUrgentKick = 0;
+        send(res, 200, r.ok ? { started: true } : { started: false, message: `開始できませんでした：${r.error}` });
+        return true;
+      }
       case 'saveDraft':
         await writeJson(path.join(PENDING, safe(b.id), 'project.json'), b.project);
         await writeJson(path.join(PENDING, safe(b.id), 'meta.json'), b.meta);

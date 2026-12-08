@@ -128,7 +128,8 @@ try {
       if (st.state === 'error') { log(`エラー：${st.message || ''}`); break; }
     }
     if (!seen && Date.now() - started > 10 * 60000) { await snap('10分たっても画面が自動ドラフトを始めません'); log('中止します'); break; }
-    if (Date.now() - lastChange > 40 * 60000) { await snap('40分以上進みがありません'); log('中止します'); break; }
+    // 画面側で、6分進まない段階は中止して1回作り直す。それでも20分進みが無ければ、画面ごと止まったとみなす
+    if (Date.now() - lastChange > 20 * 60000) { await snap('20分以上進みがありません'); log('中止します'); break; }
     if (Date.now() - started > 110 * 60000) { await snap('110分を超えました'); log('中止します'); break; }
   }
 } catch (e) {

@@ -42,7 +42,7 @@ import { generateImage } from "@/lib/explainer/imageClient";
 import { searchFreeImages, fetchFreeImage, rankFreeImages } from "@/lib/explainer/freeImageClient";
 import { researchTopic } from "@/lib/explainer/researchClient";
 import DraftPanel from "@/components/DraftPanel";
-import { addDraftHistory, exportDraft, backupProject, getDraftState, saveDraftSchedule, saveDraftStatus, trendingThemes, findThemeCandidates, setHistorySequel, isSimilarTheme, THEME_GENRES, pickGenres } from "@/lib/explainer/autoDraft";
+import { addDraftHistory, exportDraft, backupProject, getDraftState, saveDraftSchedule, saveDraftStatus, startUrgentDrafts, trendingThemes, findThemeCandidates, setHistorySequel, isSimilarTheme, THEME_GENRES, pickGenres } from "@/lib/explainer/autoDraft";
 import { safeFileName, canPickFolder, getSavedFolder, pickFolder, ensureWritable, saveBundle, descriptionText } from "@/lib/explainer/exportBundle";
 import { exportVideoProfile, importVideoProfile } from "@/lib/videoProfileSnapshot";
 import AutoScheduleStudio from "@/components/AutoScheduleStudio";
@@ -532,8 +532,11 @@ export default function ExplainerStudio() {
         await saveDraftSchedule({ ...st.schedule, keywords: [...kw, { theme: it.theme, mode: kind, note, ...(when === "now" ? { urgent: true } : {}) }] }, false);
       }
       const ahead = kw.filter((k) => (when === "now" ? k.urgent : !k.urgent)).length;
+      // 「すぐ作成」は、10分ごとの予約チェックを待たずに、その場で裏の作成を始める（作成中なら、終わったあと続けて作る）
+      let kick = null;
+      if (when === "now") kick = await startUrgentDrafts().catch(() => null);
       const msg = when === "now"
-        ? `「${it.theme}」を、すぐ作成の予約に入れました。10分ほどで裏で台本と画像まで作り、「自動ドラフト」の下書きに保存します（この画面の作業はそのまま続けられます）。`
+        ? `「${it.theme}」を、すぐ作成の予約に入れました。${kick?.started ? "今から裏で台本と画像まで作り" : kick?.running ? "いま作成中の動画ができたら続けて作り" : "10分以内に裏で作成を始め"}、「自動ドラフト」の下書きに保存します（進み具合は「自動ドラフト」の欄に出ます。この画面の作業はそのまま続けられます）。`
         : `「${it.theme}」を、明日の朝（${st.schedule?.time || "03:30"}）の自動生成に予約しました。${st.schedule?.enabled ? "" : "※自動生成がオフになっています。「自動ドラフト」の欄でオンにしてください。"}${ahead >= (st.schedule?.count || 1) ? `※先に予約されたテーマが${ahead}件あるため、1日${st.schedule?.count || 1}本ずつ順番に作ります。` : ""}`;
       setCand((c) => ({ ...c, reserved: { ...c.reserved, [it.theme]: when }, msg }));
       setDraftReloadKey((k) => k + 1);
@@ -740,6 +743,7 @@ export default function ExplainerStudio() {
     if (newLibIds.size) setRefs((p) => p.map((x) => (newLibIds.has(x.id) ? { ...x, libraryId: newLibIds.get(x.id) } : x)));
     return { scenes: out, placed };
   };
+  const BG_PARALLEL = 5; // フリー素材（画像・背景）を同時に探す場面の数
   const autoFillImages = async (list, signal, onStep) => {
     const idx = pickImageScenes(list, imgShare);
     const res = { scenes: list, free: 0, ai: 0, notFound: 0, failed: 0, noKey: false, serverDown: false };
@@ -800,10 +804,10 @@ export default function ExplainerStudio() {
       }
       return false;
     };
-    // フリー素材は3場面ずつ並行して探す（AI生成は課金・回数制限があるため1枚ずつ）
+    // フリー素材は5場面ずつ並行して探す（AI生成は課金・回数制限があるため1枚ずつ）
     const queue = free.slice();
     const fallbackAi = [];
-    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(BG_PARALLEL, queue.length) }, async () => {
       while (queue.length) {
         const i = queue.shift();
         const ok = await findFree(i);
@@ -823,10 +827,12 @@ export default function ExplainerStudio() {
     if (!idx.length) return res;
     onStep?.("背景の写真を探す言葉を整理中…");
     const text = (sc) => [sc.visual?.heading, sc.caption, sc.narration, ...(sc.visual?.items || []).map((x) => `${x.label || ""} ${x.text || ""}`)].filter(Boolean).join(" ");
-    let subjects = new Map();
-    try { subjects = await planBackgroundSubjects(idx.map((i) => ({ key: String(i), text: text(list[i]) })), signal); } catch (e) { if (e?.code === "ABORTED") throw e; }
-    let theme = "";
-    try { theme = await themeSearchQuery(title || topic, topic, signal); } catch (e) { if (e?.code === "ABORTED") throw e; }
+    // 写真を探す語（場面ごと）と、動画全体のテーマの検索語は、同時に整理する
+    const soft = (pr, fb) => pr.catch((e) => { if (e?.code === "ABORTED") throw e; return fb; });
+    const [subjects, theme] = await Promise.all([
+      soft(planBackgroundSubjects(idx.map((i) => ({ key: String(i), text: text(list[i]) })), signal), new Map()),
+      soft(themeSearchQuery(title || topic, topic, signal), ""),
+    ]);
     res.themeQuery = theme;
     const out = list.slice();
     const used = new Set();
@@ -861,7 +867,8 @@ export default function ExplainerStudio() {
       res.notFound++;
     };
     const queue = idx.slice();
-    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
+    // 5場面ずつ並行して探す（以前は3場面。検索・採点はサーバー側で並行して処理できる）
+    await Promise.all(Array.from({ length: Math.min(BG_PARALLEL, queue.length) }, async () => {
       while (queue.length) { const i = queue.shift(); await one(i); onStep?.(`スライドの背景を用意中…（${++done}/${idx.length}）`); }
     }));
     res.scenes = out;
@@ -911,8 +918,11 @@ export default function ExplainerStudio() {
       const inp = genInput(minutes);
       let p = await generateProject(inp, setGenProgress, ac.signal, true, sourcesInVideo);
       // 参考資料の文章とほぼ同じ箇所は、自動で言い換える（長尺・ショート）
-      const L = await paraphraseScenes(p.longScenes, inp, p.videoTitle, "long", ac.signal, (k, n) => setGenProgress({ step: `参考資料と同じ言い回しを言い換え中…（長尺 ${k}/${n}）`, done: 1, total: 1 }));
-      const S = await paraphraseScenes(p.shortScenes, inp, p.videoTitle, "short", ac.signal, (k, n) => setGenProgress({ step: `参考資料と同じ言い回しを言い換え中…（ショート ${k}/${n}）`, done: 1, total: 1 }));
+      // 長尺とショートは同時に進める（待ち時間を短くする）
+      const [L, S] = await Promise.all([
+        paraphraseScenes(p.longScenes, inp, p.videoTitle, "long", ac.signal, (k, n) => setGenProgress({ step: `参考資料と同じ言い回しを言い換え中…（長尺 ${k}/${n}）`, done: 1, total: 1 })),
+        paraphraseScenes(p.shortScenes, inp, p.videoTitle, "short", ac.signal, () => {}),
+      ]);
       let longScenes = L.scenes;
       let shortScenesOut = S.scenes;
       // 略称（GAFAM・BAAJA 等）の読みを調べて辞書に登録し、読み上げ文を直してから音声を作る（登録済みの略称は調べない）
@@ -2640,16 +2650,32 @@ export default function ExplainerStudio() {
           }
         }
         // 進み具合を status.step に書き出す（scripts/auto-draft.mjs がログに残し、止まった場所が分かるようにする）
-        let curTheme = "", lastStep = "";
-        const report = async (step) => { lastStep = step; status.step = `${curTheme.slice(0, 30)}：${step}`; status.stepAt = Date.now(); await saveDraftStatus(status).catch(() => {}); };
+        let curTheme = "", lastStep = "", lastStepAt = Date.now();
+        const report = async (step) => { lastStep = step; lastStepAt = Date.now(); status.step = `${curTheme.slice(0, 30)}：${step}`; status.stepAt = Date.now(); await saveDraftStatus(status).catch(() => {}); };
         const ticker = setInterval(() => { const g = latestRef.current.genProgress?.step; if (g && g !== lastStep) report(g); }, 15000);
         // 1つの段階が終わらないまま止まり続けないように、時間を区切る（区切ったら中止してその予約は失敗として次へ進む）
         const withTimeout = (pr, min, label, onTimeout) => new Promise((resolve, reject) => {
           const t = setTimeout(() => { try { onTimeout?.(); } catch (e) { /* 無視 */ } reject(new Error(`${label}が${min}分以内に終わりませんでした（止まった段階：${lastStep || "不明"}）`)); }, min * 60000);
           pr.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
         });
+        // 台本・画像の作成は、段階が STALL_MIN 分以上進まなければ（AIの応答が返ってこない等）止まったとみなして中止する。
+        // 止まったときは1回だけ作り直す（以前は全体の40分を待ってから失敗にしていた）
+        const STALL_MIN = Number(qs.get("stallMin")) || 6; // stallMin：動作確認用（分）
+        const withStallGuard = (start, totalMin, label, onAbort) => new Promise((resolve, reject) => {
+          const t0 = Date.now(); lastStepAt = Date.now();
+          const pr = start();
+          const iv = setInterval(() => {
+            const stalled = Date.now() - lastStepAt > STALL_MIN * 60000, over = Date.now() - t0 > totalMin * 60000;
+            if (!stalled && !over) return;
+            clearInterval(iv);
+            try { onAbort?.(); } catch (e) { /* 無視 */ }
+            reject(Object.assign(new Error(stalled ? `${label}が${STALL_MIN}分以上進まなかったため中止しました（止まった段階：${lastStep || "不明"}）` : `${label}が${totalMin}分以内に終わりませんでした（止まった段階：${lastStep || "不明"}）`), { stalled, pending: pr }));
+          }, 5000);
+          pr.then((v) => { clearInterval(iv); resolve(v); }, (e) => { clearInterval(iv); reject(e); });
+        });
         for (const q of queue) {
           curTheme = q.theme;
+          status.themeStartedAt = Date.now(); status.attempt = 1;
           try {
             setProject(null); setRefs([]); setExtraInstruction(q.note || ""); setMode(q.mode === "keyword" ? "keyword" : "news"); setTopic(q.theme);
             await sleep(800);
@@ -2663,7 +2689,18 @@ export default function ExplainerStudio() {
             await sleep(500);
             lastGenErrorRef.current = null;
             await report("台本を作っています");
-            await withTimeout(latestRef.current.handleGenerate(), 40, "台本・画像の作成", () => abortRef.current?.abort());
+            for (let attempt = 1; ; attempt++) {
+              try { await withStallGuard(() => latestRef.current.handleGenerate(undefined, { skipConfirm: true }), 40, "台本・画像の作成", () => abortRef.current?.abort()); break; }
+              catch (e) {
+                if (!e?.stalled || attempt >= 2 || leaving) throw e;
+                // 中止した作成が片付くのを待ってから（最大30秒）、同じテーマを最初から作り直す
+                await Promise.race([e.pending.catch(() => {}), sleep(30000)]);
+                await sleep(1000);
+                lastGenErrorRef.current = null;
+                status.attempt = attempt + 1;
+                await report(`応答が止まったため、作り直します（${lastStep.replace(/^応答が止まったため.*$/, "") || "台本"}）`);
+              }
+            }
             await sleep(800);
             if (lastGenErrorRef.current) throw new Error(lastGenErrorRef.current);
             const p = latestRef.current.project;

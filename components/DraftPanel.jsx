@@ -2,7 +2,8 @@
 // 自動ドラフト：定期の自動生成（朝・昼など。時刻・曜日・本数・ジャンル・予約テーマ）の設定と、できたドラフトの取り込み
 import { useEffect, useRef, useState } from "react";
 import { THEME_GENRES } from "@/lib/explainer/autoDraftTheme";
-import { getDraftState, importDraft, reopenImported, saveDraftSchedule, setHistorySequel, addDraftHistory, deleteHistory } from "@/lib/explainer/autoDraft";
+import { getDraftState, importDraft, reopenImported, saveDraftSchedule, setHistorySequel, addDraftHistory, deleteHistory, startUrgentDrafts } from "@/lib/explainer/autoDraft";
+import { draftProgress, stepPhase, fmtElapsed } from "@/lib/explainer/draftProgress";
 import { canPickFolder, scanExportedVideos } from "@/lib/explainer/exportBundle";
 import { slotsOf, scheduleFromSlots, DAY_LABELS, daysLabel, normDays } from "@/lib/explainer/draftSlots";
 
@@ -99,11 +100,30 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
         setStatus(st.status); setDrafts(st.drafts || []); setRecent(Array.isArray(st.importedDrafts) ? st.importedDrafts : []); setHistory(Array.isArray(st.history) ? st.history : []);
         noteNewDrafts(st.drafts || []);
       } catch (e) { /* 次の回に読み直す */ }
-    }, active ? 30000 : 180000);
+    }, active ? 15000 : 180000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
+  // 実行中は、経過時間・最後の進みからの時間を1秒ごとに数え直す
+  const [now, setNow] = useState(() => Date.now());
+  const running = status?.state === "running";
+  useEffect(() => { if (!running) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [running]);
+  // 進み（%）は、分からない段階のあいだは直前の値のまま（同じ実行・同じテーマの中で戻らないように）
+  const pctRef = useRef({ key: "", pct: 0 });
+  const progressOf = (st) => {
+    const key = `${st?.run || ""}|${st?.themeStartedAt || ""}|${st?.attempt || 1}`; // 作り直し（attempt）のときは0%から数え直す
+    const p = draftProgress(st?.step);
+    if (pctRef.current.key !== key) pctRef.current = { key, pct: 0 };
+    if (p != null && p > pctRef.current.pct) pctRef.current.pct = p;
+    return pctRef.current.pct;
+  };
+  const [startMsg, setStartMsg] = useState("");
+  const startNow = async () => {
+    setStartMsg("開始しています…");
+    try { const r = await startUrgentDrafts(); setStartMsg(r?.started ? "開始しました（裏で作成します。進み具合はこの欄に出ます）" : r?.message || "開始できませんでした"); load(); }
+    catch (e) { setStartMsg(`開始できませんでした（${e.message}）。読み上げサーバーを起動し直すと使えます`); }
+  };
   // 「すぐ作成」の予約を取り消す（作成中のものは取り消せない）
   const cancelUrgent = async (theme) => {
     try {
@@ -256,7 +276,7 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
         {drafts.length > 0 && <span className="text-[11px] px-2 rounded" style={{ background: C.amber + "33", color: C.amber }}>できているドラフト {drafts.length}件</span>}
         {status && status.state !== "idle" && (
           <span className="text-[11px] ml-auto" style={{ color: status.state === "error" || ng ? C.amber : C.textMuted }}>
-            前回：{fmt(status.startedAt)} {status.state === "running" ? "実行中…" : status.state === "error" ? `エラー：${status.message || ""}` : `成功${ok}件${ng ? `／失敗${ng}件` : ""}`}
+            {status.state === "running" ? "開始" : "前回"}：{fmt(status.startedAt)} {status.state === "running" ? `実行中… ${progressOf(status)}%（${fmtElapsed(now - (status.startedAt || now))}経過）` : status.state === "error" ? `エラー：${status.message || ""}` : `成功${ok}件${ng ? `／失敗${ng}件` : ""}`}
           </span>
         )}
       </div>
@@ -266,15 +286,32 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
             <div className="flex flex-col gap-0.5 text-[11px] px-2 py-1 rounded" style={{ border: `1px dashed ${C.teal}`, color: C.textMuted }}>
               <div style={{ color: C.teal, fontWeight: 700 }}>「すぐ作成」の予約（上から順に裏で作ります。できたらこの欄のいちばん上に出ます）</div>
               {urgentList.map((k, i) => {
-                const making = status?.state === "running" && String(status.step || "").startsWith(k.theme.slice(0, 30));
+                const making = running && String(status.step || "").startsWith(k.theme.slice(0, 30));
+                const pct = making ? progressOf(status) : 0;
+                const since = making ? now - (status.themeStartedAt || status.startedAt || now) : 0;
+                const idle = making && status.stepAt ? now - status.stepAt : 0;
                 return (
-                  <div key={k.theme} className="flex items-center gap-2">
-                    <span>{i + 1}. {k.mode === "keyword" ? "用語：" : ""}{k.theme}</span>
-                    <span style={{ color: making ? C.amber : C.textDim ?? C.textMuted }}>{making ? `作成中（${String(status.step).split("：").slice(1).join("：") || "準備中"}）` : status?.state === "running" ? "順番待ち" : "開始待ち（10分ごとの予約チェックで始まります）"}</span>
-                    {!making && <button onClick={() => cancelUrgent(k.theme)} className="text-[10px] px-1.5 rounded" style={btn}>取り消す</button>}
+                  <div key={k.theme} className="flex flex-col gap-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span>{i + 1}. {k.mode === "keyword" ? "用語：" : ""}{k.theme}</span>
+                      <span style={{ color: making ? C.amber : C.textDim ?? C.textMuted }}>{making ? `作成中 ${pct}%（${stepPhase(status.step) || "準備中"}）` : running ? "順番待ち（前の動画ができたら続けて作ります）" : "開始待ち"}</span>
+                      {!making && <button onClick={() => cancelUrgent(k.theme)} className="text-[10px] px-1.5 rounded" style={btn}>取り消す</button>}
+                      {!running && i === 0 && <button onClick={startNow} className="text-[10px] px-1.5 rounded" style={{ ...btn, color: C.teal }}>今すぐ始める</button>}
+                    </div>
+                    {making && (
+                      <div className="flex items-center gap-2">
+                        <div style={{ flex: 1, maxWidth: 420, height: 6, borderRadius: 3, background: (C.borderSoft ?? "#334155") }}>
+                          <div style={{ width: `${pct}%`, height: "100%", borderRadius: 3, background: C.teal, transition: "width .6s" }} />
+                        </div>
+                        <span className="text-[10px]" style={{ color: idle > 5 * 60000 ? C.amber : C.textDim ?? C.textMuted }}>
+                          開始から{fmtElapsed(since)}・最後の進みから{fmtElapsed(idle)}{idle > 5 * 60000 ? "（応答待ちが長くなっています。6分進まなければ自動で作り直します）" : ""}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
+              {startMsg && <div className="text-[10px]" style={{ color: C.teal }}>{startMsg}</div>}
             </div>
           )}
           {drafts.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map((d) => (
