@@ -21,6 +21,8 @@ export interface ReadingEntry {
   ctx?: { from: string; to: string }[];
   /** 英字の略称の読みを、AI（Web検索）で調べて自動で登録した項目（GAFAM＝がーふぁむ 等） */
   auto?: boolean;
+  /** 登録した時刻（一覧で新しい順に並べる。以前に登録した項目には無い） */
+  at?: number;
 }
 
 /** 組み込みの項目（制作者が同じ語を登録したら、そちらを優先する） */
@@ -47,7 +49,8 @@ function cleanEntry(e: any): ReadingEntry | null {
   const ctx = (Array.isArray(e?.ctx) ? e.ctx : []).map((c: any) => ({ from: String(c?.from ?? '').trim().slice(0, 40), to: String(c?.to ?? '').trim().slice(0, 40) }))
     .filter((c: { from: string; to: string }) => c.from && c.to && c.from !== c.to && kanaOnly(c.from) && kanaOnly(c.to)).slice(0, 10);
   if (!word && !wrong.length && !ctx.length) return null;
-  return { word, reading, wrong: Array.from(new Set(wrong)), user: true, ...(ctx.length ? { ctx } : {}), ...(e?.auto ? { auto: true } : {}) };
+  const at = Number(e?.at);
+  return { word, reading, wrong: Array.from(new Set(wrong)), user: true, ...(ctx.length ? { ctx } : {}), ...(e?.auto ? { auto: true } : {}), ...(Number.isFinite(at) && at > 0 ? { at } : {}) };
 }
 
 const keyOf = (e: ReadingEntry) => (e.word ? `w:${e.word}` : `k:${e.wrong.join('|')}`);
@@ -90,7 +93,7 @@ export function onReadingDictChange(f: (list: ReadingEntry[]) => void): () => vo
 
 /** 項目を足す（同じ語・同じ間違い読みがあれば置き換える） */
 export function upsertReading(e: ReadingEntry): ReadingEntry[] {
-  const c = cleanEntry(e);
+  const c = cleanEntry({ ...e, at: Date.now() }); // 登録した時刻（一覧で新しい順に並べる）
   if (!c) return getUserReadings();
   const old = userEntries.find((x) => keyOf(x) === keyOf(c) || (c.word && x.word === c.word));
   if (old?.ctx?.length) {
@@ -313,7 +316,7 @@ export async function saveReadingDict(baseUrl: BaseUrlFn): Promise<boolean> {
       if (add.length) setUserReadings([...userEntries, ...add]);
     }
   } catch { /* 読めなければ、この画面の一覧のまま保存する */ }
-  const list = getUserReadings().map(({ word, reading, wrong, ctx, auto }) => ({ word, reading, wrong, ...(ctx?.length ? { ctx } : {}), ...(auto ? { auto: true } : {}) }));
+  const list = getUserReadings().map(({ word, reading, wrong, ctx, auto, at }) => ({ word, reading, wrong, ...(ctx?.length ? { ctx } : {}), ...(auto ? { auto: true } : {}), ...(at ? { at } : {}) }));
   try { localStorage.setItem(LS_KEY, JSON.stringify(list)); } catch { /* ignore */ }
   try {
     const res = await fetch(`${baseUrl()}/api/reading-dict`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(list) });

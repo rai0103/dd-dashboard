@@ -32,7 +32,7 @@ import { listBackgrounds, saveBackground, deleteBackground } from "@/lib/videoBa
 import { listAvatars, saveAvatar, deleteAvatar, newAvatar, MAX_CLIPS } from "@/lib/videoAvatarLibrary";
 import { VideoAvatar } from "@/lib/videoAvatarRender";
 import { ExplainerRenderer, RENDER_SIZE, VISUAL_SIZE } from "@/lib/explainer/renderer";
-import { generateProject, generateShort, rewriteScene, rewriteNarration, applyLearnedEdit, updateReadingForEdit, extractReadingFixes, extractImageSearchNames, planBackgroundSubjects, themeSearchQuery, normalizeKicker, defaultKicker, planSceneImages, matchRequiredImages, CHARS_PER_MIN } from "@/lib/explainer/aiScript";
+import { generateProject, generateShort, rewriteScene, rewriteNarration, applyLearnedEdit, updateReadingForEdit, extractReadingFixes, extractImageSearchNames, planBackgroundSubjects, themeSearchQuery, normalizeKicker, defaultKicker, planSceneImages, matchRequiredImages, suggestThumbnail, CHARS_PER_MIN } from "@/lib/explainer/aiScript";
 import { pickImageScenes, splitFreeAi, canHaveImage, spreadPick, pickBackgroundScenes, chooseBackgroundSubject } from "@/lib/explainer/autoImages";
 import { AiClientError } from "@/lib/explainer/aiClient";
 import { referenceBlocks, referenceTexts, fetchUrlReference, fileToBase64, newRefId, refLabel, requiredRefNotes, MAX_PDF_BYTES } from "@/lib/explainer/references";
@@ -43,7 +43,9 @@ import { searchFreeImages, fetchFreeImage, rankFreeImages } from "@/lib/explaine
 import { researchTopic } from "@/lib/explainer/researchClient";
 import DraftPanel from "@/components/DraftPanel";
 import { addDraftHistory, exportDraft, backupProject, getDraftState, saveDraftSchedule, saveDraftStatus, startUrgentDrafts, trendingThemes, findThemeCandidates, setHistorySequel, isSimilarTheme, THEME_GENRES, pickGenres } from "@/lib/explainer/autoDraft";
-import { safeFileName, canPickFolder, getSavedFolder, pickFolder, ensureWritable, saveBundle, descriptionText } from "@/lib/explainer/exportBundle";
+import { safeFileName, canPickFolder, getSavedFolder, pickFolder, ensureWritable, saveBundle, removeBundle, descriptionText } from "@/lib/explainer/exportBundle";
+import { ThumbPreview, ThumbEditor, thumbSourcesOf, makeThumbSourceGetter, renderThumbBlob } from "@/components/ThumbStudio";
+import { normalizeThumb, fallbackThumb } from "@/lib/explainer/thumbDesign";
 import { exportVideoProfile, importVideoProfile } from "@/lib/videoProfileSnapshot";
 import AutoScheduleStudio from "@/components/AutoScheduleStudio";
 import { VISUAL_KINDS, ICON_NAMES } from "@/lib/explainer/types";
@@ -163,6 +165,8 @@ function GenProgressPanel({ step, done, total, elapsedSec, onAbort }) {
 // p=1（場面の最後まで進んだ状態）で描くことで、アニメーションの途中状態ではない完成形を見せる。
 // 表紙（タイトル）・章の扉に画像を付けたときは、スライドはそのままで背景に薄く敷く。それ以外は画像の場面にする
 const BACKDROP_KINDS = ["title", "chapter"];
+/** 書き出しのキャンセル（録画・保存を途中でやめた） */
+const EXPORT_CANCELLED = () => Object.assign(new Error("書き出しをキャンセルしました"), { code: "EXPORT_CANCELLED" });
 function SceneThumbCanvas({ sc, portrait, full = false, light = false, image = null, bg = null }) {
   const ref = useRef(null);
   useEffect(() => {
@@ -1236,6 +1240,8 @@ export default function ExplainerStudio() {
   const readingBaseRef = useRef({}); // 場面id → 直し始める前の読み上げ文
   const [readingLearn, setReadingLearn] = useState(null); // { sceneId, entries, busy }
   const [readingDictOpenId, setReadingDictOpenId] = useState(null);
+  // 一覧は新しく登録した順（登録した時刻の無い以前の項目は、その後ろに今までの順で）
+  const readingDictNewestFirst = useMemo(() => readingDict.map((e, i) => ({ e, i })).sort((a, b) => (b.e.at || 0) - (a.e.at || 0) || a.i - b.i).map((x) => x.e), [readingDict]);
   const [dictWord, setDictWord] = useState("");
   const [dictKana, setDictKana] = useState("");
   const applyDictToScenes = () => setScenes((list) => list.map((x) => {
@@ -1887,6 +1893,10 @@ export default function ExplainerStudio() {
   const estimatedTotal = useMemo(() => scenes.reduce((a, s) => a + Math.max(s.minSec || 0, (s.narration.length / CHARS_PER_MIN) * 60 / rate + 1.1), 0), [scenes, rate]);
   const displayTotal = totalSec > 0 ? totalSec : estimatedTotal;
   const [isExporting, setIsExporting] = useState(false);
+  // 書き出しのキャンセル（録画を止め、途中まで保存したファイルを消す）
+  const exportCancelRef = useRef(false);
+  const [exportCancelling, setExportCancelling] = useState(false);
+  const cancelExport = () => { exportCancelRef.current = true; setExportCancelling(true); };
   const [exportProgress, setExportProgress] = useState(0);
   const [ttsError, setTtsError] = useState(false);
   const [currentSceneIdx, setCurrentSceneIdx] = useState(0);
@@ -1998,10 +2008,10 @@ export default function ExplainerStudio() {
     if (fatal) throw fatal;
     return { bufs, failed, stale: done < list.length };
   };
-  const prepareAudio = async (list = scenes, { onStep, timeoutSec } = {}) => {
+  const prepareAudio = async (list = scenes, { onStep, timeoutSec, isStale } = {}) => {
     const own = list === scenes;
     if (own) setTtsError(false);
-    const { bufs, failed } = await synthNarrations(list, { onStep, timeoutSec });
+    const { bufs, failed } = await synthNarrations(list, { onStep, timeoutSec, ...(isStale ? { isStale } : {}) });
     const durs = list.map((s, i) => Math.max(s.minSec || 3, bufs[i] ? 0.3 + bufs[i].duration + 0.8 : 0));
     const starts = []; durs.reduce((acc, d) => { starts.push(acc); return acc + d; }, 0);
     const total = durs.reduce((a, b) => a + b, 0);
@@ -2257,7 +2267,53 @@ export default function ExplainerStudio() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  // ---------------- サムネ（長尺）の構成 ----------------
+  // 動画の中には出さない。左のプレビューにサムネを描き、右で文字・画面構成・画像を調整する。書き出し・「サムネ保存」で使う
+  const [thumbMode, setThumbMode] = useState(false);
+  const [thumbAiBusy, setThumbAiBusy] = useState(false);
+  const [thumbAiNote, setThumbAiNote] = useState("");
+  const [thumbSaveNote, setThumbSaveNote] = useState("");
+  const thumbCacheRef = useRef(new Map());
+  const thumbDesign = useMemo(() => (project?.thumb ? normalizeThumb(project.thumb) : null), [project?.thumb]);
+  const thumbSources = useMemo(() => (project ? thumbSourcesOf(project, images, imageEls) : []), [project?.longScenes, images, imageEls]);
+  const getThumbSource = useMemo(() => makeThumbSourceGetter(project, imageEls, thumbCacheRef.current), [project?.longScenes, imageEls]);
+  const setThumbDesign = (d) => setProject((p) => (p ? { ...p, thumb: d } : p));
+  const thumbAiRef = useRef(0);
+  const runThumbAi = async () => {
+    if (!project) return;
+    const token = ++thumbAiRef.current;
+    setThumbAiBusy(true); setThumbAiNote("");
+    const keys = new Set(thumbSources.map((s) => s.key));
+    const fb = () => fallbackThumb({ thumbnailText: project.youtube?.thumbnailText, title: project.videoTitle, kicker: project.kicker, sources: thumbSources });
+    try {
+      const summary = (project.longScenes || []).filter((sc) => sc.visual?.kind !== "chapter").slice(0, 10).map((sc) => sc.narration).join(" ");
+      const raw = await suggestThumbnail({ title: project.videoTitle, kicker: project.kicker || "", thumbnailText: project.youtube?.thumbnailText || "", topic, chapters: (project.chapters || []).map((c) => c.title), summary, sources: thumbSources.map((s) => ({ key: s.key, kind: s.kind === "chart" ? "図表" : s.kind === "ai" ? "AI生成の画像" : "写真", desc: s.desc })) });
+      if (thumbAiRef.current !== token) return;
+      let d = normalizeThumb({ ...raw, ai: true });
+      d = { ...d, sources: d.sources.filter((k) => keys.has(k)) };
+      if (!d.sources.length) d.sources = fb().sources;
+      if (!d.lines.length) d.lines = fb().lines;
+      setThumbDesign(d);
+      setThumbAiNote("AIのおすすめでサムネを作りました。右の欄で文字・画面構成・画像を調整できます。");
+    } catch (e) {
+      if (thumbAiRef.current !== token) return;
+      if (!project.thumb) setThumbDesign(fb());
+      setThumbAiNote(`AIのおすすめを作れませんでした（${errMsg(e)}）。${project.thumb ? "" : "タイトルから仮のサムネを作りました。"}`);
+    } finally { if (thumbAiRef.current === token) setThumbAiBusy(false); }
+  };
+  // サムネの画面を開いたとき、まだ作っていなければAIのおすすめを作る
+  useEffect(() => { if (thumbMode && project && !project.thumb && !thumbAiBusy) runThumbAi(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [thumbMode, !!project?.thumb]);
+  useEffect(() => { if (!project) setThumbMode(false); }, [project]);
+  useEffect(() => { if (isPlaying && thumbMode) setThumbMode(false); }, [isPlaying]); // 再生したら動画の画面に戻す
+  const openThumbMode = () => { if (isPlayingRef.current) handlePause(); setFormat("long"); setThumbSaveNote(""); setThumbMode(true); };
+  const saveDesignedThumb = async () => {
+    if (!thumbDesign) return;
+    const { blob, ext } = await renderThumbBlob(thumbDesign, getThumbSource);
+    if (blob) { download(blob, `${exportNames("long").thumb}.${ext}`); setThumbSaveNote(`サムネを保存しました（${exportNames("long").thumb}.${ext}・1280×720）`); }
+  };
+
   const handleThumbnail = async () => {
+    if (format === "long" && thumbDesign) { await saveDesignedThumb(); return; }
     const r = rendererRef.current, canvas = canvasRef.current; if (!r || !canvas || !project) return;
     if (isPlayingRef.current) handlePause();
     const durs = sceneDurs.length === scenes.length ? sceneDurs : estDurs;
@@ -2316,7 +2372,8 @@ export default function ExplainerStudio() {
         layout: wideLayout ? "full" : "avatar", theme: fullLayout ? "weekly" : "standard",
       });
       const audioStream = mixer().startRecordingTap();
-      const pr = await prepareAudio(list, { timeoutSec: 120, onStep: (k, n) => setExportStage(`${stageLabel ? `${stageLabel}・` : ""}ナレーション音声を準備中（${k}/${n}）`) });
+      const pr = await prepareAudio(list, { timeoutSec: 120, isStale: () => exportCancelRef.current, onStep: (k, n) => setExportStage(`${stageLabel ? `${stageLabel}・` : ""}ナレーション音声を準備中（${k}/${n}）`) });
+      if (exportCancelRef.current) throw EXPORT_CANCELLED();
       setExportStage(stageLabel ? `${stageLabel}・録画中` : "録画中");
       r.setDurations(pr.durs); r.setNarration(pr.bufs);
       const animMs = Math.round(pr.total * 1000), totalMs = animMs + 300;
@@ -2349,6 +2406,7 @@ export default function ExplainerStudio() {
         const tick = () => {
           if (finished) return;
           const now = performance.now(), el = now - t0, prog = Math.min(1, el / animMs);
+          if (exportCancelRef.current) { finish(); return; } // キャンセル：録画をすぐ止める
           r.draw(prog);
           if (!thumbPending && el >= thumbAtMs) thumbPending = canvasPng(canvas).then((b) => { thumbBlob = b; });
           // 進み具合（%）の表示更新は1秒に4回まで。画面のプレビュー・場面一覧は動かさない
@@ -2358,14 +2416,20 @@ export default function ExplainerStudio() {
         };
         requestAnimationFrame(tick);
       });
+      if (exportCancelRef.current) throw EXPORT_CANCELLED();
       await new Promise((res) => setTimeout(res, 400));
       const ext = handle.extension;
       const blob = await handle.stop();
       handle = null;
       mixer().stopBGM(); mixer().stopRecordingTap(); r.pauseAvatar();
       if (thumbPending) await thumbPending;
+      if (exportCancelRef.current) throw EXPORT_CANCELLED();
       const files = [{ name: `${names.video}.${ext}`, blob }];
-      if (thumbBlob) files.push({ name: `${names.thumb}.png`, blob: thumbBlob });
+      // 長尺は、サムネの画面で作ったサムネがあればそれを使う（無ければタイトル画面の1コマ）
+      let designed = null;
+      if (fmt === "long" && thumbDesign) { try { designed = await renderThumbBlob(thumbDesign, getThumbSource); } catch (e) { designed = null; } }
+      if (designed?.blob) files.push({ name: `${names.thumb}.${designed.ext}`, blob: designed.blob });
+      else if (thumbBlob) files.push({ name: `${names.thumb}.png`, blob: thumbBlob });
       const tags = project.youtube.tags || [];
       files.push({ name: `${names.thumb}_概要欄.txt`, blob: new Blob(["﻿" + descriptionText(names.title, descriptionFor(fmt), tags)], { type: "text/plain;charset=utf-8" }) });
       return { files, names, failed: pr.failed, webm: ext === "webm" };
@@ -2401,6 +2465,8 @@ export default function ExplainerStudio() {
     setIsExporting(true); setExportProgress(0); setExportNote(""); setExportStage("");
     mixer().setSpeakerOutput(false); // 書き出し中は音を鳴らさない（録画にだけ入れる）
     exportingRef.current = true;
+    exportCancelRef.current = false; setExportCancelling(false);
+    const written = []; // キャンセルしたときに消す、保存済みのファイル（{ parent, folder, names }）
     const notes = [];
     let anyFailed = false, anyWebm = false;
     try {
@@ -2415,7 +2481,10 @@ export default function ExplainerStudio() {
           for (const f of res.files) await saveViaServer(f.blob, f.name, autorun.outDir, res.names.folder);
           where = `${autorun.outDir}\\${res.names.folder}`;
         } else {
-          where = await saveBundle(folder && (await ensureWritable(folder)) ? folder : null, res.names.folder, res.files);
+          const parent = folder && (await ensureWritable(folder)) ? folder : null;
+          where = await saveBundle(parent, res.names.folder, res.files);
+          written.push({ parent: where ? parent : null, folder: res.names.folder, names: res.files.map((f) => f.name) });
+          if (exportCancelRef.current) throw EXPORT_CANCELLED();
         }
         notes.push(where ? `${where}（${res.files.map((f) => f.name).join("、")}）` : `ダウンロードフォルダ（${res.files.map((f) => f.name).join("、")}）`);
         anyFailed ||= res.failed; anyWebm ||= res.webm;
@@ -2425,11 +2494,21 @@ export default function ExplainerStudio() {
       if (anyFailed) alert("一部のナレーションを動画に入れられませんでした。ローカルTTSサーバー（npm run dev:video）またはAivisSpeechが起動しているかご確認ください。");
       if (anyWebm && !autorun) alert(`${fmts.length > 1 ? "長尺・ショートとも" : ""}WebM形式で保存しました（MP4はYouTube側の取り込み処理が時々失敗するため、より安定するWebMを使っています）。YouTubeにはそのままアップロードできます。`);
     } catch (err) {
-      lastExportErrorRef.current = err;
-      alert(`書き出しエラー: ${err?.message ?? err}`);
+      if (err?.code === "EXPORT_CANCELLED") {
+        // キャンセル：途中までに保存した動画・サムネ・概要欄テキストを消す（ダウンロードで保存した分は消せない）
+        let removed = 0, kept = 0;
+        for (const w of written) {
+          if (w.parent) removed += await removeBundle(w.parent, w.folder, w.names).catch(() => 0);
+          else kept += w.names.length;
+        }
+        setExportNote(`書き出しをキャンセルしました。${removed ? `途中まで保存していたファイル${removed}件を削除しました。` : "保存したファイルはありません。"}${kept ? `（ダウンロードフォルダに保存した${kept}件は、ブラウザからは消せないため手で削除してください）` : ""}`);
+      } else {
+        lastExportErrorRef.current = err;
+        alert(`書き出しエラー: ${err?.message ?? err}`);
+      }
     } finally {
       mixer().stopBGM(); mixer().stopRecordingTap(); mixer().setSpeakerOutput(true);
-      exportingRef.current = false;
+      exportingRef.current = false; exportCancelRef.current = false; setExportCancelling(false);
       rendererRef.current?.draw(seekPosRef.current);
       setTimeout(() => { setIsExporting(false); setExportProgress(0); setExportStage(""); }, 800);
     }
@@ -3113,9 +3192,10 @@ export default function ExplainerStudio() {
           <>
             <div className="flex items-center gap-2 flex-wrap">
               {[["long", "長尺（16:9）", project.longScenes.length], ["short", "ショート（9:16）", project.shortScenes.length]].map(([k, l, n]) => (
-                <button key={k} disabled={isExporting} onClick={() => { handlePause(); setFormat(k); setSeekPos(0); setCurrentSceneIdx(0); }} className="text-xs px-3 py-1.5 rounded" style={{ color: format === k ? C.bg : C.textMuted, background: format === k ? C.teal : C.panel, border: `1px solid ${C.borderSoft}`, cursor: isExporting ? "default" : "pointer", fontWeight: format === k ? 700 : 400, opacity: isExporting && format !== k ? 0.5 : 1 }}>{l}・{n}場面</button>
+                <button key={k} disabled={isExporting} onClick={() => { handlePause(); setThumbMode(false); setFormat(k); setSeekPos(0); setCurrentSceneIdx(0); }} className="text-xs px-3 py-1.5 rounded" style={{ color: format === k && !thumbMode ? C.bg : C.textMuted, background: format === k && !thumbMode ? C.teal : C.panel, border: `1px solid ${C.borderSoft}`, cursor: isExporting ? "default" : "pointer", fontWeight: format === k && !thumbMode ? 700 : 400, opacity: isExporting && format !== k ? 0.5 : 1 }}>{l}・{n}場面</button>
               ))}
-              {format === "short" && <button onClick={handleRegenerateShort} disabled={genBusy} className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={btn()}><RefreshCw size={11} /> ショートを作り直す</button>}
+              <button disabled={isExporting} onClick={openThumbMode} title="長尺動画のサムネ（YouTubeのサムネイル）を作ります。動画の中には出しません" className="text-xs px-3 py-1.5 rounded flex items-center gap-1" style={{ color: thumbMode ? C.bg : C.amber, background: thumbMode ? C.amber : C.panel, border: `1px solid ${thumbMode ? C.amber : C.amber + "88"}`, cursor: isExporting ? "default" : "pointer", fontWeight: thumbMode ? 700 : 400 }}><Camera size={12} /> サムネ（長尺）{thumbDesign ? "" : "を作る"}</button>
+              {format === "short" && !thumbMode && <button onClick={handleRegenerateShort} disabled={genBusy} className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={btn()}><RefreshCw size={11} /> ショートを作り直す</button>}
               {genBusy && genProgress && <span className="text-[11px]" style={{ color: C.textMuted }}>{genProgress.step}</span>}
               <span className="ml-auto text-[11px]" style={{ color: C.textDim }}>「{project.videoTitle}」</span>
             </div>
@@ -3125,6 +3205,16 @@ export default function ExplainerStudio() {
               <div className="flex flex-col gap-2 w-full" style={{ flex: "0 0 auto", maxWidth: format === "long" ? 560 : 330, position: "sticky", top: 8, alignSelf: "flex-start" }}>
                 <div className="relative rounded-lg overflow-hidden border" style={{ borderColor: C.borderSoft, background: "#000", aspectRatio: format === "long" ? "16 / 9" : "9 / 16" }}>
                   <canvas ref={canvasRef} className="w-full h-full" />
+                  {thumbMode && (
+                    <div className="absolute inset-0" style={{ background: "#000" }}>
+                      {thumbDesign ? <ThumbPreview design={thumbDesign} getSource={getThumbSource} version={Object.keys(imageEls).length} /> : (
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-center" style={{ color: C.text }}>
+                          <RefreshCw size={20} className={thumbAiBusy ? "animate-spin" : ""} style={{ color: C.teal }} />
+                          <div className="text-sm font-bold">{thumbAiBusy ? "AIがおすすめのサムネを作っています…" : "サムネはまだありません"}</div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {!isExporting && playPrep && !playPrep.ready && (
                     <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-center" style={{ background: "rgba(5,9,18,.72)", color: C.text }}>
                       <RefreshCw size={20} className="animate-spin" style={{ color: C.teal }} />
@@ -3144,6 +3234,8 @@ export default function ExplainerStudio() {
                       <Download size={20} style={{ color: C.amber }} />
                       <div className="text-sm font-bold">書き出し中{exportStage ? `：${exportStage}` : ""}… {exportProgress}%</div>
                       <div className="text-[11px]" style={{ color: C.textMuted }}>プレビューは再生しません（音も鳴りません）。完了すると保存されます</div>
+                      <button onClick={cancelExport} disabled={exportCancelling} className="mt-1.5 text-[11px] px-3 py-1 rounded flex items-center gap-1" style={{ background: "transparent", color: C.rust, border: `1px solid ${C.rust}`, cursor: exportCancelling ? "default" : "pointer", opacity: exportCancelling ? 0.6 : 1 }}><X size={11} /> {exportCancelling ? "キャンセルしています…" : "書き出しをキャンセル"}</button>
+                      <div className="text-[10px]" style={{ color: C.textDim }}>キャンセルすると、途中まで保存した動画・サムネ・概要欄テキストも削除します</div>
                     </div>
                   )}
                 </div>
@@ -3184,7 +3276,12 @@ export default function ExplainerStudio() {
               </div>
 
               {/* ---------- 設定パネル（常にプレビューの右横に枠として表示し、内側のスクロールバーで移動する） ---------- */}
-              <div ref={settingsPanelRef} className="flex flex-col gap-4 text-xs flex-1 min-w-0 rounded-lg p-3 overflow-y-auto" style={{ border: `1px solid ${C.border}`, background: C.panel, maxHeight: "min(85vh, 900px)" }}>
+              {thumbMode && (
+                <div className="flex flex-col gap-4 text-xs flex-1 min-w-0 rounded-lg p-3 overflow-y-auto" style={{ border: `1px solid ${C.amber}88`, background: C.panel, maxHeight: "min(85vh, 900px)" }}>
+                  <ThumbEditor C={C} design={thumbDesign} onChange={setThumbDesign} sources={thumbSources} getSource={getThumbSource} aiBusy={thumbAiBusy} aiNote={thumbAiNote} onAi={runThumbAi} onSave={saveDesignedThumb} saveNote={thumbSaveNote} onBack={() => setThumbMode(false)} />
+                </div>
+              )}
+              <div ref={settingsPanelRef} className="flex flex-col gap-4 text-xs flex-1 min-w-0 rounded-lg p-3 overflow-y-auto" style={{ border: `1px solid ${C.border}`, background: C.panel, maxHeight: "min(85vh, 900px)", display: thumbMode ? "none" : undefined }}>
                 {/* 公開前チェック */}
                 <Section collapsible defaultOpen={false} title={`公開前チェック（${issues.filter((x) => x.level === "warn").length}件の注意・${issues.filter((x) => x.level === "info").length}件の確認）`} right={issues.some((x) => x.message.startsWith("参考資料の文章")) ? <button onClick={paraphraseAll} disabled={!!paraAllBusy} className="text-[10px] px-1.5 py-0.5 rounded" style={{ ...btn("primary"), opacity: paraAllBusy ? 0.5 : 1 }}>{paraAllBusy || "参考資料と同じ言い回しをまとめて言い換える"}</button> : null}>
                   {issues.length === 0 ? (
@@ -3474,9 +3571,14 @@ export default function ExplainerStudio() {
                               )}
                               {readingDictOpenId === sc.id && (
                                 <div className="mt-1 p-1.5 rounded flex flex-col gap-1 text-[10px]" style={{ background: C.panel, border: `1px solid ${C.borderSoft}`, color: C.text }}>
-                                  <div style={{ color: C.textDim }}>台本の生成時にAIへ指示し、生成後の読み上げ文と、読み上げの直前にも直します（夜間の自動生成でも使います）。</div>
+                                  <div style={{ color: C.textDim }}>台本の生成時にAIへ指示し、生成後の読み上げ文と、読み上げの直前にも直します（夜間の自動生成でも使います）。新しく登録した語ほど上に出ます。</div>
+                                  <div className="flex items-center gap-1">
+                                    <input value={dictWord} onChange={(e) => setDictWord(e.target.value)} placeholder="語（例：続報）" className="w-28 px-1 py-0.5 rounded" style={inputStyle} />
+                                    <input value={dictKana} onChange={(e) => setDictKana(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addDictEntry(); }} placeholder="読み（ひらがな）" className="w-32 px-1 py-0.5 rounded" style={inputStyle} />
+                                    <button onClick={addDictEntry} className="px-1.5 py-0.5 rounded" style={btn("primary")}>追加</button>
+                                  </div>
                                   <div className="flex flex-wrap gap-1">
-                                    {readingDict.map((e) => (
+                                    {readingDictNewestFirst.map((e) => (
                                       <span key={`u-${e.word}-${e.wrong.join("|")}`} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded" style={{ background: C.panel2 }}>
                                         {e.word || e.wrong.join("・")}＝{e.reading}
                                         {e.ctx?.length > 0 && <span className="text-[9px]" style={{ color: C.textDim }} title={e.ctx.map((c) => `${c.from} → ${c.to}`).join("\n")}>（前後ごと{e.ctx.length}件）</span>}
@@ -3486,11 +3588,6 @@ export default function ExplainerStudio() {
                                     {BUILTIN_READINGS.filter((b) => !readingDict.some((e) => e.word === b.word)).map((e) => (
                                       <span key={`b-${e.word}`} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded" style={{ background: C.panel2, color: C.textDim }} title="組み込みの読み方">{e.word}＝{e.reading}</span>
                                     ))}
-                                  </div>
-                                  <div className="flex items-center gap-1">
-                                    <input value={dictWord} onChange={(e) => setDictWord(e.target.value)} placeholder="語（例：続報）" className="w-28 px-1 py-0.5 rounded" style={inputStyle} />
-                                    <input value={dictKana} onChange={(e) => setDictKana(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addDictEntry(); }} placeholder="読み（ひらがな）" className="w-32 px-1 py-0.5 rounded" style={inputStyle} />
-                                    <button onClick={addDictEntry} className="px-1.5 py-0.5 rounded" style={btn("primary")}>追加</button>
                                   </div>
                                 </div>
                               )}

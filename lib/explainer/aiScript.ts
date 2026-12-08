@@ -1183,3 +1183,50 @@ export async function generateProject(inp: GenerateInput, onProgress: (p: Genera
     youtube: o.youtube, sources: o.sources, glossary: o.glossary || [], createdAt: Date.now(),
   };
 }
+
+/**
+ * 長尺動画のサムネ（YouTubeのサムネイル）のおすすめの構成をAIに考えてもらう。
+ * sources：使える画像（動画で使っているフリー素材・AI生成の画像、図表＝図解の場面）。key は img:… / scene:…
+ * 返り値は lib/explainer/thumbDesign.ts の normalizeThumb に通して使う。
+ */
+export async function suggestThumbnail(p: { title: string; kicker: string; thumbnailText: string; topic: string; chapters: string[]; summary: string; sources: { key: string; kind: string; desc: string }[] }, signal?: AbortSignal): Promise<any> {
+  const list = p.sources.slice(0, 40).map((s) => `- ${s.key}：${s.kind}／${s.desc}`).join('\n') || '（画像なし）';
+  return callTool<any>({
+    system: [{ type: 'text', text: 'あなたはYouTubeのニュース解説チャンネルのサムネイル担当デザイナーです。スマホの小さな表示でも一瞬で内容が伝わり、思わずクリックしたくなる、インパクトのあるサムネを作ります。ただし誇張・煽り・事実と違う表現はしません。' }],
+    content: [{ type: 'text', text: [
+      `動画のタイトル：${p.title}`,
+      `ラベル：${p.kicker}`,
+      `サムネの文字の案：${p.thumbnailText || '（なし）'}`,
+      `テーマ：${p.topic}`,
+      `章立て：${p.chapters.join('／')}`,
+      `内容の要約：${p.summary.slice(0, 900)}`,
+      '',
+      '使える画像（key：種類／内容）：',
+      list,
+      '',
+      'サムネの構成を決めてください。',
+      '・文字は2〜4行。1行は全角10文字以内を目安に、意味の切れ目で改行する。いちばん伝えたい語（数字・固有名詞・驚きの事実）を大きく目立つ色（黄・赤）にし、補足は白・中や小にする。',
+      '・帯（box）は、強調したい短い1行（「ほぼ倍増」等）にだけ使う（使わなくてもよい）。',
+      '・画面構成（layout）：textLeft＝文字左・画像右、textRight＝文字右・画像左、textBottom＝文字下・画像上、textTop＝文字上・画像下、overlay＝画像全面に文字を重ねる。',
+      '・画像の分け方（imageMode）：single＝1枚、splitH＝左右2分割（比較・対比のとき）、splitV＝上下2分割。2分割なら sources に2つ選ぶ。',
+      '・画像は、テーマがひと目で分かるものを上の一覧の key から選ぶ（人物・企業・建物・製品の写真を優先。グラフで伝える動画なら図表）。一覧に無い key は使わない。',
+      '・badge は左上の小さな帯の文字（ラベルか「速報」等。8文字以内。不要なら空）。darken は画像を暗くする強さ（0〜0.6）。',
+    ].join('\n') }],
+    toolName: 'thumbnail_design',
+    toolDescription: 'サムネの構成（文字の行・画面構成・画像の分け方・使う画像）を返す。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lines: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, color: { type: 'string', enum: ['yellow', 'white', 'red', 'orange', 'teal', 'blue'] }, size: { type: 'string', enum: ['L', 'M', 'S'] }, box: { type: 'boolean' } }, required: ['text', 'color', 'size'] } },
+        layout: { type: 'string', enum: ['textLeft', 'textRight', 'textBottom', 'textTop', 'overlay'] },
+        imageMode: { type: 'string', enum: ['single', 'splitH', 'splitV'] },
+        sources: { type: 'array', items: { type: 'string' } },
+        badge: { type: 'string' },
+        darken: { type: 'number' },
+      },
+      required: ['lines', 'layout', 'imageMode', 'sources'],
+    },
+    maxTokens: 800,
+    signal,
+  });
+}

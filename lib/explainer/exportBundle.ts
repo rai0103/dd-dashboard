@@ -78,6 +78,24 @@ export async function saveBundle(parent: any | null, folderName: string, files: 
   return null;
 }
 
+/**
+ * 書き出しをキャンセルしたとき、saveBundle で保存したファイルを消す。フォルダが空になればフォルダも消す。消した数を返す。
+ * （ほかのファイルが入っているフォルダは残す）
+ */
+export async function removeBundle(parent: any, folderName: string, names: string[]): Promise<number> {
+  if (!parent) return 0;
+  let dir: any;
+  try { dir = await parent.getDirectoryHandle(folderName); } catch { return 0; }
+  let n = 0;
+  for (const name of names) { try { await dir.removeEntry(name); n++; } catch { /* 無い・消せないファイルは飛ばす */ } }
+  try {
+    let empty = true;
+    for await (const _ of dir.keys()) { empty = false; break; }
+    if (empty) await parent.removeEntry(folderName);
+  } catch { /* フォルダは残してよい */ }
+  return n;
+}
+
 /** 概要欄テキスト（タイトル・概要欄・タグ） */
 export function descriptionText(title: string, description: string, tags: string[]): string {
   return [
