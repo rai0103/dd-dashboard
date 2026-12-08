@@ -32,6 +32,11 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
   const [texts, setTexts] = useState({}); // 定期の作成ごとの予約テーマ（テキスト）
   const [recentOpen, setRecentOpen] = useState(false);
   const dirtyRef = useRef(false); // 設定（定期の作成・予約テーマ）を画面で書き換えて、まだ保存していない
+  // 画面で書き換えた項目（定期の作成ごと）。保存のときは、書き換えた項目だけを今の予約に重ねる
+  // （ほかの場所で保存された設定や、書き換えていない項目を、この画面の古い値で上書きしない）
+  const changedRef = useRef({});
+  const textsDirtyRef = useRef(false);
+  const anyChanged = () => textsDirtyRef.current || Object.values(changedRef.current).some((x) => x.size > 0);
   const [newIds, setNewIds] = useState([]); // 画面を開いたあとにできたドラフト（目印を付ける）
   const knownDraftsRef = useRef(null);
   const [status, setStatus] = useState(null);
@@ -44,17 +49,21 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
   const [addOpen, setAddOpen] = useState(false);
   const [addForm, setAddForm] = useState({ theme: "", title: "", date: "" });
   const [msg, setMsg] = useState("");
+  const [schAvatar, setSchAvatar] = useState(null); // 予約のアバターの表示（設定欄の書き換え中でも、いつも今の予約を出す）
   const [busy, setBusy] = useState(false);
 
   const load = async () => {
     try {
       const st = await getDraftState();
-      setSch(st.schedule);
-      const sl = slotsOf(st.schedule);
-      setSlots(sl);
-      // 「すぐ作成」の予約は、予約テーマ欄ではなく上の「すぐ作成」の一覧に出す
-      setTexts(Object.fromEntries(sl.map((x) => [x.id, keywordsToText(x.keywords.filter((k) => !k.urgent))])));
-      dirtyRef.current = false;
+      setSchAvatar(st.schedule?.avatar !== false);
+      // 画面で書き換えて保存していない設定があるときは、設定欄は読み直さない（チェック・入力を消さない）
+      if (!dirtyRef.current) {
+        setSch(st.schedule);
+        const sl = slotsOf(st.schedule);
+        setSlots(sl);
+        // 「すぐ作成」の予約は、予約テーマ欄ではなく上の「すぐ作成」の一覧に出す
+        setTexts(Object.fromEntries(sl.map((x) => [x.id, keywordsToText(x.keywords.filter((k) => !k.urgent))])));
+      }
       setStatus(st.status);
       setDrafts(st.drafts || []);
       setRecent(Array.isArray(st.importedDrafts) ? st.importedDrafts : []);
@@ -103,7 +112,28 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
       load();
     } catch (e) { setMsg(`取り消せませんでした：${e.message}`); }
   };
-  const patchSlot = (id, patch) => { dirtyRef.current = true; setSlots((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x))); };
+  const patchSlot = (id, patch) => {
+    dirtyRef.current = true;
+    const ch = (changedRef.current[id] ||= new Set());
+    Object.keys(patch).forEach((k) => ch.add(k));
+    setSlots((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  };
+  // 「〇〇の自動生成」のオン／オフは、チェックした時点で予約に保存する（「予約を保存」を押し忘れても外れない）。
+  // 保存するのはその定期の作成のオン／オフだけで、ほかの項目は今の予約のまま
+  const toggleSlot = async (x, on) => {
+    patchSlot(x.id, { enabled: on });
+    try {
+      const cur = await getDraftState();
+      const apply = (schd) => scheduleFromSlots(schd, slotsOf(schd).map((y) => (y.id === x.id ? { ...y, enabled: on } : y)));
+      const r = await saveDraftSchedule(apply(cur.schedule));
+      changedRef.current[x.id]?.delete("enabled");
+      setSch((prev) => (prev ? apply(prev) : prev));
+      if (!anyChanged()) dirtyRef.current = false;
+      setMsg(r?.task && r.task.ok === false ? `${x.name}の自動生成を${on ? "オン" : "オフ"}にしました（タスクの登録に失敗：${r.task.error}）` : `${x.name}の自動生成を${on ? "オン" : "オフ"}にして保存しました`);
+    } catch (e) {
+      setMsg(`${x.name}の自動生成の${on ? "オン" : "オフ"}を保存できませんでした。「予約を保存」を押してください（${e.message}）`);
+    }
+  };
   const save = async () => {
     const loaded = slotsOf(sch);
     let cur = null;
@@ -125,14 +155,20 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
           keywords.push(k); kept++;
         }
       }
-      return { ...x, days: normDays(x.days), keywords };
+      // 書き換えた項目だけを今の予約に重ねる（書き換えていない項目は、ほかの場所で保存された今の値のまま）
+      const server = curSlots?.find((y) => y.id === x.id);
+      const ch = changedRef.current[x.id] || new Set();
+      const merged = server ? { ...server } : { ...x };
+      if (server) for (const k of ["enabled", "time", "count", "days", "genres"]) if (ch.has(k)) merged[k] = x[k];
+      return { ...merged, id: x.id, name: x.name, days: normDays(merged.days), keywords };
     });
     try {
       // 自動生成のChromeは普段のブラウザと設定が別なので、今の設定（声・画像の割合など）も一緒に渡しておく
       if (onSaveProfile) await onSaveProfile().catch(() => {});
       // 画像の自動挿入の設定は、予約そのものにも保存する（設定の控えに頼らず、確実に夜間の生成で使う）
-      const r = await saveDraftSchedule(scheduleFromSlots({ ...sch, minutes, ...(imageSettings ? { images: imageSettings } : {}), ...(avatarOn != null ? { avatar: !!avatarOn } : {}) }, next));
+      const r = await saveDraftSchedule(scheduleFromSlots({ ...(cur?.schedule || sch), minutes, ...(imageSettings ? { images: imageSettings } : {}) }, next));
       const summary = next.map((x) => `${x.name}：${x.enabled ? `${daysLabel(x.days)} ${x.time}に${x.count}本` : "オフ"}`).join("／");
+      changedRef.current = {}; textsDirtyRef.current = false; dirtyRef.current = false;
       setMsg(r?.task && r.task.ok === false ? `保存しました（タスクの登録に失敗：${r.task.error}）` : `保存しました（${summary}）${kept ? `。ほかの場所で追加された予約${kept}件も残しました` : ""}`);
       load();
     } catch (e) {
@@ -280,7 +316,7 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
               {slots.map((x, si) => (
                 <div key={x.id} className="flex flex-col gap-1.5 p-2 rounded" style={{ border: `1px solid ${C.borderSoft ?? "#334155"}`, opacity: x.enabled ? 1 : 0.75 }}>
                   <div className="flex items-center gap-3 text-xs flex-wrap">
-                    <label className="flex items-center gap-1 font-bold" style={{ color: x.enabled ? C.teal : C.textMuted }}><input type="checkbox" checked={x.enabled} onChange={(e) => patchSlot(x.id, { enabled: e.target.checked })} /> {si === 0 ? "①" : "②"} {x.name}の自動生成</label>
+                    <label className="flex items-center gap-1 font-bold" style={{ color: x.enabled ? C.teal : C.textMuted }}><input type="checkbox" checked={x.enabled} onChange={(e) => toggleSlot(x, e.target.checked)} /> {si === 0 ? "①" : "②"} {x.name}の自動生成</label>
                     <label className="flex items-center gap-1">開始時刻 <input type="time" value={x.time} onChange={(e) => patchSlot(x.id, { time: e.target.value })} className="px-1 py-0.5 text-xs" style={field} /></label>
                     <label className="flex items-center gap-1">本数 <input type="number" min={1} max={10} value={x.count} onChange={(e) => patchSlot(x.id, { count: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })} className="w-14 px-1 py-0.5 text-xs" style={field} /></label>
                     <span className="flex items-center gap-1.5 flex-wrap">曜日
@@ -307,7 +343,7 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
                     <span className="text-[10px]" style={{ color: C.textDim ?? C.textMuted }}>{(x.genres || []).length ? "選んだジャンルから1本ずつ、順番をシャッフルして選びます" : "未選択＝全ジャンルからシャッフルで選びます"}（予約テーマ・続編が先）</span>
                   </div>
                   <div className="text-[11px]" style={{ color: C.textMuted }}>予約テーマ（キーワード。1行に1つ。先に使います。用語解説は「用語：NISA」、扱ってほしい点は「 ｜ 」の後ろに）。足りない分は、{si === 0 ? "直近の話題のニュース" : "その日に報道された最新のニュースを優先して"}自動で選びます。{si === 0 ? "「明日の朝に予約」の予約もここに入ります（「すぐ作成」の予約は上の一覧に出ます）。" : ""}</div>
-                  <textarea value={texts[x.id] ?? ""} onChange={(e) => { dirtyRef.current = true; setTexts((t) => ({ ...t, [x.id]: e.target.value })); }} rows={2} className="px-2 py-1 text-xs" style={field} placeholder={si === 0 ? "例：日銀の金融政策決定会合\n用語：インフレ ｜ 物価と金利の関係を中心に" : "例：今日の東京株式市場の動き"} />
+                  <textarea value={texts[x.id] ?? ""} onChange={(e) => { dirtyRef.current = true; textsDirtyRef.current = true; setTexts((t) => ({ ...t, [x.id]: e.target.value })); }} rows={2} className="px-2 py-1 text-xs" style={field} placeholder={si === 0 ? "例：日銀の金融政策決定会合\n用語：インフレ ｜ 物価と金利の関係を中心に" : "例：今日の東京株式市場の動き"} />
                 </div>
               ))}
               <div className="flex items-center gap-2">
@@ -320,8 +356,8 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
               </div>
               {onAvatarChange && (
                 <label className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textMuted }} title="予約の自動生成・「すぐ作成（裏で）」で作る動画に人物（アバター）を出すか。オフにすると、スライドを画面いっぱいに表示します（動画作成画面の設定と共通）">
-                  <input type="checkbox" checked={avatarOn ?? sch.avatar !== false} onChange={(e) => onAvatarChange(e.target.checked)} />
-                  予約の動画にアバター（人物）を表示（オフでスライドを全画面）{sch.avatar === false ? "　現在の予約：非表示" : "　現在の予約：表示"}
+                  <input type="checkbox" checked={schAvatar ?? sch.avatar !== false} onChange={(e) => { setSchAvatar(e.target.checked); onAvatarChange(e.target.checked); }} />
+                  予約の動画にアバター（人物）を表示（オフでスライドを全画面。チェックした時点で保存されます）
                 </label>
               )}
             </div>
