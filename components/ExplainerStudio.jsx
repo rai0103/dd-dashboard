@@ -10,6 +10,7 @@ import { fixHaForTts } from "@/lib/explainer/kanaFix";
 import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, readingEditContext, BUILTIN_READINGS, getReadingDict } from "@/lib/explainer/readingDict";
 import { findAcronyms, spelledVariants, lookupAcronymReadings } from "@/lib/explainer/acronyms";
 import { exportFolderName } from "@/lib/explainer/videoShortName";
+import { addTtsPauses } from "@/lib/explainer/readingPause";
 import { slotSettings, removeKeywordFromSlot, prefersToday } from "@/lib/explainer/draftSlots";
 import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
@@ -102,7 +103,9 @@ const sliderInitValue = (key, fallback) => { const l = loadSliderLocks(); return
 // 用語の読みの統一（DD→どろーだうん 等）のあとに、もう一度読み方辞書を当てる（制作者が直した読みを、統一の置き換えで上書きしないため）
 /** ナレーション音声を同時に作る場面の数（AivisSpeech・Windowsの音声合成とも、3つ程度までは並べたほうが速い） */
 const NARR_CONCURRENCY = 3;
-const ttsText = (sc) => (sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(sc.reading, sc.narration), sc.narration)), sc.narration));
+// 音声合成に渡す文。読み上げ文（ひらがな）の長いまとまりには、助詞のあとなどに「、」を足して息継ぎを増やす
+// （lib/explainer/readingPause.ts。字幕・ナレーション・画面の読み上げ文の欄は変えない）
+const ttsText = (sc) => addTtsPauses(sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(sc.reading, sc.narration), sc.narration)), sc.narration), sc.narration);
 // テキスト欄の高さを中身に合わせる（スクロールバーを出さずに全文を表示する）
 /** 画像ファイルを、長い辺が maxSide 以下のJPEG（base64）にする（AIに参考画像として渡すため。大きすぎる画像は送らない） */
 async function imageFileToBase64Jpeg(file, maxSide = 1536) {
@@ -3527,7 +3530,7 @@ export default function ExplainerStudio() {
                   <select value={activePresetId ? `preset:${activePresetId}` : voiceIndex} onChange={(e) => { const v = e.target.value; if (v.startsWith("preset:")) { const p = voicePresets.find((x) => `preset:${x.id}` === v); if (p) applyPreset(p); return; } setActivePresetId(null); setVoiceIndex(v); speak(SAMPLE, v); }} className="text-xs px-2 py-1.5 rounded w-full mb-1" style={inputStyle}>
                     {voicePresets.length > 0 && <optgroup label="登録したオリジナル音声">{voicePresets.map((p) => <option key={p.id} value={`preset:${p.id}`}>★ {p.name}</option>)}</optgroup>}
                     {voiceChoices.length === 0 && <option value="">（音声が見つかりません）</option>}
-                    {voiceChoices.map((v) => <option key={v} value={v}>{v.replace(/^aivis:\d+:/, "Aivis：").replace(/^(sapi|oc):/, "")}</option>)}
+                    {voiceChoices.map((v) => <option key={v} value={v}>{v.replace(/^aivis:\d+:/, "Aivis：").replace(/^google:ja-JP-/, "Google：").replace(/^(sapi|oc):/, "")}</option>)}
                   </select>
                   {voiceNote && <div className="text-[10px] mb-1.5" style={{ color: C.rust }}>{voiceNote}</div>}
                   <div className="flex items-start gap-2 mb-2">
