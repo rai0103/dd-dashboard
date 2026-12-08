@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { normalizeThumb, linesToText, textToLines, thumbRects, fitTextSize, fallbackThumb, THUMB_W, THUMB_H } from './thumbDesign.ts';
 
 test('保存値・AIの答えをそろえる', () => {
-  const d = normalizeThumb({ lines: [{ text: 'テカン株', color: 'yellow', size: 'L' }, { text: '', color: 'red' }, { text: 'x', color: 'purple', size: 'XL', box: 1 }], layout: 'weird', imageMode: 'splitH', sources: ['img:a', 'scene:b', 'img:c', 'bad'], darken: 2, zoom: 0 });
+  const d = normalizeThumb({ lines: [{ text: 'テカン株', color: 'yellow', size: 'L' }, { text: '', color: 'red' }, { text: 'x', color: 'purple', size: 'XXL', box: 1 }], layout: 'weird', imageMode: 'splitH', sources: ['img:a', 'scene:b', 'img:c', 'bad'], darken: 2, zoom: 0 });
   assert.equal(d.lines.length, 2);
   assert.deepEqual(d.lines[1], { text: 'x', color: 'white', size: 'L', box: true });
   assert.equal(d.layout, 'textLeft');
@@ -54,4 +54,22 @@ test('AIが使えないときのおすすめ', () => {
   assert.equal(d.layout, 'textLeft');
   assert.equal(d.badge, '速報解説');
   assert.equal(fallbackThumb({ title: 'タイトル', sources: [] }).layout, 'overlay');
+});
+
+test('文字の大きさの倍率：文字の枠を画像の側へ広げる・帯の色', async () => {
+  const { textBox } = await import('./thumbDesign.ts');
+  const top = thumbRects('textTop', 'splitH').text;
+  const big = textBox(top, 'textTop', 1.6);
+  assert.equal(big.y, top.y);
+  assert.ok(big.h > top.h * 1.5 && big.y + big.h <= THUMB_H);
+  const bottom = thumbRects('textBottom', 'single').text;
+  const bb = textBox(bottom, 'textBottom', 1.5);
+  assert.ok(Math.abs(bb.y + bb.h - (bottom.y + bottom.h)) < 1e-6 && bb.y < bottom.y);
+  const left = thumbRects('textLeft', 'single').text;
+  assert.ok(textBox(left, 'textLeft', 1.5).w > left.w);
+  assert.deepEqual(textBox(top, 'textTop', 1), top);
+  const d = normalizeThumb({ lines: [{ text: 'a', color: 'white', size: 'XL' }], badgeColor: 'teal', textScale: 3 });
+  assert.equal(d.badgeColor, 'teal'); assert.equal(d.textScale, 1.8); assert.equal(d.lines[0].size, 'XL');
+  assert.equal(normalizeThumb({ badgeColor: 'pink' }).badgeColor, 'red');
+  assert.deepEqual(textToLines('合併｜赤｜特大'), [{ text: '合併', color: 'red', size: 'XL' }]);
 });

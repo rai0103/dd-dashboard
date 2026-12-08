@@ -5,7 +5,7 @@
 //  ・thumbSourcesOf / makeThumbSourceGetter / renderThumbBlob：画像の候補の一覧・描ける画像の用意・保存用の画像の作成
 // 構成の中身と描き方は lib/explainer/thumbDesign.ts。
 import { useEffect, useRef, useState } from "react";
-import { drawThumbDesign, linesToText, textToLines, LAYOUTS, IMAGE_MODES, BACKGROUNDS, COLORS, SIZES, THUMB_W, THUMB_H, slotsOfMode, thumbRects } from "@/lib/explainer/thumbDesign";
+import { drawThumbDesign, linesToText, textToLines, LAYOUTS, IMAGE_MODES, BACKGROUNDS, BADGE_COLORS, COLORS, SIZES, THUMB_W, THUMB_H, slotsOfMode, thumbRects } from "@/lib/explainer/thumbDesign";
 import { drawVisual, setVisualLight, PALETTE } from "@/lib/explainer/visuals";
 import { VISUAL_SIZE } from "@/lib/explainer/renderer";
 
@@ -171,9 +171,17 @@ export function ThumbEditor({ C, design, onChange, sources, getSource, aiBusy, a
             <div className="font-semibold" style={{ color: C.text }}>文字</div>
             <textarea value={text} onChange={(e) => { setText(e.target.value); const lines = textToLines(e.target.value); lastLinesRef.current = lines; onChange({ ...design, lines, ai: false }); }} rows={Math.max(3, text.split("\n").length + 1)} className="px-2 py-1 text-[12px]" style={{ ...field, fontFamily: "inherit" }} placeholder={"テカン株が｜白｜中\nほぼ倍増｜黄｜大\nAI創薬の期待と割高感｜白｜小"} />
             <div className="text-[10px]" style={{ color: C.textDim }}>1行＝サムネの1行（改行で次の行）。「文字｜色｜大きさ｜帯」の順。色：{colorWords}／大きさ：{sizeWords}／「帯」を付けると色の帯に文字を抜きます。文字の大きさは枠に収まるよう自動で合わせます（最大6行）。</div>
-            <label className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textDim }}>左上の帯
-              <input value={design.badge} onChange={(e) => patch({ badge: e.target.value })} placeholder="例：速報解説（空欄で出さない）" className="px-1.5 py-0.5 text-[11px]" style={{ ...field, width: 200 }} />
+            <label className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textDim }}>文字の大きさ {Math.round((design.textScale ?? 1) * 100)}%
+              <input type="range" min={0.8} max={1.8} step={0.05} value={design.textScale ?? 1} onChange={(e) => patch({ textScale: Number(e.target.value) })} style={{ width: 180 }} />
+              <span className="text-[10px]">（100%超は文字の枠を画像の側まで広げて大きくします）</span>
             </label>
+            <div className="flex items-center gap-1.5 flex-wrap text-[11px]" style={{ color: C.textDim }}>左上の帯
+              <input value={design.badge} onChange={(e) => patch({ badge: e.target.value })} placeholder="例：速報解説（空欄で出さない）" className="px-1.5 py-0.5 text-[11px]" style={{ ...field, width: 200 }} />
+              <span>帯の色</span>
+              {BADGE_COLORS.map((b) => (
+                <button key={b.key} onClick={() => patch({ badgeColor: b.key })} title={b.label} className="text-[10px] px-1.5 py-0.5 rounded" style={{ background: b.bg, color: b.fg, border: `2px solid ${design.badgeColor === b.key ? C.teal : C.borderSoft}`, cursor: "pointer", fontWeight: design.badgeColor === b.key ? 700 : 400 }}>{b.label}</button>
+              ))}
+            </div>
           </div>
           {/* 画面構成 */}
           <div className="flex flex-col gap-1 p-2 rounded" style={{ border: `1px solid ${C.borderSoft}` }}>

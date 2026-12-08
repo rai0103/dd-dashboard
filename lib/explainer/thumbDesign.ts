@@ -6,7 +6,18 @@
 export type ThumbLayout = 'textBottom' | 'textTop' | 'textLeft' | 'textRight' | 'overlay';
 export type ThumbImageMode = 'single' | 'splitH' | 'splitV';
 export type ThumbColor = 'yellow' | 'white' | 'red' | 'teal' | 'orange' | 'blue';
-export type ThumbSize = 'L' | 'M' | 'S';
+export type ThumbSize = 'XL' | 'L' | 'M' | 'S';
+/** 左上の帯の色 */
+export type BadgeColor = 'red' | 'white' | 'black' | 'teal' | 'yellow' | 'orange' | 'blue';
+export const BADGE_COLORS: { key: BadgeColor; label: string; bg: string; fg: string }[] = [
+  { key: 'red', label: '赤', bg: '#E0262B', fg: '#ffffff' },
+  { key: 'white', label: '白', bg: '#ffffff', fg: '#0b1222' },
+  { key: 'black', label: '黒', bg: '#0b1222', fg: '#ffffff' },
+  { key: 'teal', label: '緑', bg: '#16a085', fg: '#ffffff' },
+  { key: 'yellow', label: '黄', bg: '#FFE14D', fg: '#0b1222' },
+  { key: 'orange', label: '橙', bg: '#FF8A1F', fg: '#ffffff' },
+  { key: 'blue', label: '青', bg: '#2F80ED', fg: '#ffffff' },
+];
 /** 文字の側の背景：transparent＝選んだ画像を背景にも広げて透かす／white＝白／black＝黒 */
 export type ThumbBg = 'transparent' | 'white' | 'black';
 export const BACKGROUNDS: { key: ThumbBg; label: string }[] = [
@@ -23,8 +34,11 @@ export interface ThumbDesign {
   layout: ThumbLayout;
   imageMode: ThumbImageMode;
   sources: ThumbSourceKey[];
-  /** 左上の帯の文字（空なら出さない） */
+  /** 左上の帯の文字（空なら出さない）と帯の色 */
   badge: string;
+  badgeColor: BadgeColor;
+  /** 文字の大きさの倍率（0.8〜1.8）。大きくすると、文字の枠を画像の側まで広げる */
+  textScale: number;
   /** 画像を暗くする強さ（0〜0.8）。文字を読みやすくする */
   darken: number;
   /** 画像の拡大（1〜2）。画像の真ん中を大きく見せる */
@@ -58,6 +72,7 @@ export const COLORS: { key: ThumbColor; label: string; css: string }[] = [
   { key: 'blue', label: '青', css: '#5AB0FF' },
 ];
 export const SIZES: { key: ThumbSize; label: string; scale: number }[] = [
+  { key: 'XL', label: '特大', scale: 1.3 },
   { key: 'L', label: '大', scale: 1 },
   { key: 'M', label: '中', scale: 0.72 },
   { key: 'S', label: '小', scale: 0.5 },
@@ -88,6 +103,8 @@ export function normalizeThumb(raw: any): ThumbDesign {
   return {
     v: 1, lines, layout, imageMode, sources,
     badge: String(raw?.badge ?? '').trim().slice(0, 12),
+    badgeColor: BADGE_COLORS.some((b) => b.key === raw?.badgeColor) ? raw.badgeColor : 'red',
+    textScale: num(raw?.textScale, 0.8, 1.8, 1),
     darken: num(raw?.darken, 0, 0.8, 0.25),
     zoom: num(raw?.zoom, 1, 2, 1),
     bg: (['transparent', 'white', 'black'] as const).includes(raw?.bg) ? raw.bg : 'black',
@@ -97,7 +114,7 @@ export function normalizeThumb(raw: any): ThumbDesign {
 
 // ---- 文字の行の編集（1行1行：文字｜色｜大きさ｜帯） ----
 const COLOR_WORD: Record<string, ThumbColor> = { 黄: 'yellow', 白: 'white', 赤: 'red', 橙: 'orange', 緑: 'teal', 青: 'blue' };
-const SIZE_WORD: Record<string, ThumbSize> = { 大: 'L', 中: 'M', 小: 'S' };
+const SIZE_WORD: Record<string, ThumbSize> = { 特大: 'XL', 大: 'L', 中: 'M', 小: 'S' };
 export function linesToText(lines: ThumbLine[]): string {
   return lines.map((l) => [l.text, COLORS.find((c) => c.key === l.color)?.label ?? '白', SIZES.find((s) => s.key === l.size)?.label ?? '大', ...(l.box ? ['帯'] : [])].join('｜')).join('\n');
 }
@@ -222,19 +239,20 @@ export function drawThumbDesign(c: Ctx, d: ThumbDesign, env: ThumbDrawEnv, W = T
   else if (R.fade === 'right') { c.fillStyle = fadeGrad(W * 0.38, 0, W * 0.58, 0, 0, 1); c.fillRect(W * 0.38, 0, W * 0.62, H); }
   else { const g = c.createRadialGradient(W / 2, H / 2, H * 0.1, W / 2, H / 2, W * 0.7); g.addColorStop(0, `rgba(${rgb},${0.35 * amax})`); g.addColorStop(1, `rgba(${rgb},${0.75 * amax})`); c.fillStyle = g; c.fillRect(0, 0, W, H); }
 
-  // 文字
+  // 文字（倍率を上げると、文字の枠を画像の側まで広げて大きく描く）
   const measure: MeasureFn = (s, px) => { setFont(c, px); return c.measureText(s).width; };
-  const base = fitTextSize(d.lines, R.text, measure, d.layout === 'overlay' ? 170 : 150);
+  const TB = textBox(R.text, d.layout, d.textScale ?? 1, W, H);
+  const base = fitTextSize(d.lines, TB, measure, Math.round((d.layout === 'overlay' ? 170 : 150) * (d.textScale ?? 1)));
   const scale = (l: ThumbLine) => SIZES.find((s) => s.key === l.size)?.scale ?? 1;
   const heights = d.lines.map((l) => base * scale(l) * (l.box ? 1.32 : 1.16));
   const total = heights.reduce((a, b) => a + b, 0);
-  let y = R.text.y + Math.max(0, (R.text.h - total) / 2);
+  let y = TB.y + Math.max(0, (TB.h - total) / 2);
   d.lines.forEach((l, i) => {
     const px = Math.round(base * scale(l));
     setFont(c, px);
     const w = c.measureText(l.text).width;
     const lh = heights[i];
-    const x = R.align === 'left' ? R.text.x + (l.box ? px * 0.25 : 0) : R.text.x + (R.text.w - w) / 2;
+    const x = R.align === 'left' ? TB.x + (l.box ? px * 0.25 : 0) : TB.x + (TB.w - w) / 2;
     const baseY = y + lh / 2 + px * 0.36;
     c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.lineJoin = 'round';
     if (l.box) {
@@ -261,12 +279,28 @@ export function drawThumbDesign(c: Ctx, d: ThumbDesign, env: ThumbDrawEnv, W = T
     setFont(c, px);
     const bw = c.measureText(d.badge).width + px * 1.1, bh = px * 1.5;
     const bx = d.layout === 'textRight' ? W - bw - W * 0.025 : W * 0.025, by = H * 0.035;
-    c.fillStyle = '#E0262B'; c.beginPath();
+    const bc = BADGE_COLORS.find((b) => b.key === d.badgeColor) ?? BADGE_COLORS[0];
+    c.save(); c.shadowColor = 'rgba(0,0,0,0.45)'; c.shadowBlur = 8; c.shadowOffsetY = 2;
+    c.fillStyle = bc.bg; c.beginPath();
     const r = bh / 2;
     c.moveTo(bx + r, by); c.arcTo(bx + bw, by, bx + bw, by + bh, r); c.arcTo(bx + bw, by + bh, bx, by + bh, r); c.arcTo(bx, by + bh, bx, by, r); c.arcTo(bx, by, bx + bw, by, r); c.closePath(); c.fill();
-    c.fillStyle = '#ffffff'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.restore();
+    c.fillStyle = bc.fg; c.textAlign = 'center'; c.textBaseline = 'middle';
     c.fillText(d.badge, bx + bw / 2, by + bh / 2 + px * 0.04);
     c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  }
+}
+
+/** 文字の枠：倍率に合わせて、画像の側（文字上なら下、文字左なら右 等）へ広げる */
+export function textBox(t: Rect, layout: ThumbLayout, scale: number, W = THUMB_W, H = THUMB_H): Rect {
+  if (scale <= 1) return t;
+  const pad = Math.round(W * 0.035);
+  switch (layout) {
+    case 'textTop': return { ...t, h: Math.min(H - t.y - pad, t.h * scale) };
+    case 'textBottom': { const h = Math.min(t.y + t.h - pad, t.h * scale); return { ...t, y: t.y + t.h - h, h }; }
+    case 'textLeft': { const w = Math.min(W - t.x - pad, t.w * scale), h = Math.min(H - pad * 2, t.h * Math.sqrt(scale)); return { x: t.x, y: (H - h) / 2 + pad * 0.3, w, h }; }
+    case 'textRight': { const w = Math.min(t.x + t.w - pad, t.w * scale), h = Math.min(H - pad * 2, t.h * Math.sqrt(scale)); return { x: t.x + t.w - w, y: (H - h) / 2 + pad * 0.3, w, h }; }
+    default: { const h = Math.min(H - pad * 2, t.h * scale); return { ...t, y: Math.max(pad, t.y + (t.h - h) / 2), h }; }
   }
 }
 
