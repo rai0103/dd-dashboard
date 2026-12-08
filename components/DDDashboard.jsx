@@ -43,6 +43,7 @@ import { parseCSVLine, findCol, parseDateOnly, parseStooqCSV, BOM_RE } from "@/l
 import { buildVideoLongform, SP500_KANA, dailyPointsFromFull } from "@/lib/videoDataAdapter";
 import { classifyDdCategory } from "@/lib/ddCategory";
 import { DEFAULT_CONTENT_SECTIONS } from "@/lib/videoLongMd";
+import { setupLaunchSingleton } from "@/lib/launchSingleton";
 
 // Cloudflare Worker（当日のVOO/QQQ終値を返す。SP500はここでは扱わず引き続きCSV取り込み/直接入力で更新する）のエンドポイント。
 // デプロイ先のURLに置き換えてください。
@@ -8967,6 +8968,9 @@ async function checkForNewBuild() {
 
 /* ---------------- main ---------------- */
 export default function DDDashboard() {
+  // 起動のショートカットで新しいダッシュボード画面を開いたら、古いダッシュボード画面は閉じる（閉じられないときは「古い画面」と表示）
+  const [staleWindow, setStaleWindow] = useState(false);
+  useEffect(() => setupLaunchSingleton(() => setStaleWindow(true)), []);
   const [rawSeries, setRawSeries] = useState(SEED_SERIES);
   const [dataSource, setDataSource] = useState("seed");
   const [holdings, setHoldings] = useState(HOLDINGS_DEFAULT);
@@ -9882,6 +9886,18 @@ export default function DDDashboard() {
       className={isPreviewFrame ? "flex flex-col" : "w-full flex flex-col"}
       style={{ background: C.bg, color: C.text, height: isPreviewFrame ? "100%" : "100dvh", width: isPreviewFrame ? "100%" : undefined, overflow: "hidden", fontFamily: "'Zen Kaku Gothic New','Hiragino Kaku Gothic ProN',sans-serif" }}
     >
+      {staleWindow && (
+        <div className="fixed inset-0 flex items-center justify-center p-6" style={{ zIndex: 9999, background: "rgba(5,8,16,0.92)" }}>
+          <div className="rounded-lg p-5 max-w-md text-center flex flex-col gap-3" style={{ background: C.panel, border: `1px solid ${C.amber}`, color: C.text }}>
+            <div className="text-sm font-bold" style={{ color: C.amber }}>この画面は古い画面です</div>
+            <div className="text-xs leading-relaxed" style={{ color: C.textMuted }}>起動のショートカットで新しいダッシュボード画面を開いたため、この画面は使われなくなりました。このタブ（ウィンドウ）は閉じてください。</div>
+            <div className="flex gap-2 justify-center">
+              <button onClick={() => window.close()} className="text-xs px-3 py-1.5 rounded" style={{ background: C.amber, color: C.bg, fontWeight: 700, border: "none", cursor: "pointer" }}>この画面を閉じる</button>
+              <button onClick={() => setStaleWindow(false)} className="text-xs px-3 py-1.5 rounded" style={{ background: "transparent", color: C.textMuted, border: `1px solid ${C.borderSoft}`, cursor: "pointer" }}>このまま使う</button>
+            </div>
+          </div>
+        </div>
+      )}
       <style>{`
         .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
         .force-landscape-inner { position: absolute; top: 50%; left: 50%; }

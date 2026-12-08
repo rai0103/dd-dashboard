@@ -83,10 +83,11 @@ nextProc.stdout.on('data', (chunk) => {
   const m = text.match(/Local:\s+(http:\/\/localhost:\d+)/);
   if (!m) return;
   opened = true;
-  const url = `${m[1]}/`;
+  // ?launch=<時刻>：開いた画面が、前に開いていた古いダッシュボード画面を閉じる（lib/launchSingleton.ts）
+  const url = `${m[1]}/?launch=${Date.now()}`;
   console.log(`[launch] ブラウザを開きます: ${url}`);
   if (process.platform === 'win32') {
-    exec(`start "" "${url}"`, { shell: 'cmd.exe' });
+    exec(`start "" chrome --new-window "${url}" || start "" "${url}"`, { shell: 'cmd.exe' });
   } else if (process.platform === 'darwin') {
     exec(`open "${url}"`);
   } else {
