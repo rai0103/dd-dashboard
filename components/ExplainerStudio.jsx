@@ -484,13 +484,29 @@ export default function ExplainerStudio() {
   };
 
   // ---------------- ニュース／キーワードを探す（最新の報道から候補を10件出し、選んだら台本まで作る） ----------------
-  const [cand, setCand] = useState({ kind: null, busy: false, items: [], error: "", picked: "", past: [], reserved: {}, msg: "" });
+  // 探した候補の一覧は、次に「探す」を押すか「削除」を押すまで残す（台本を作ったあと・画面を開き直したあとも）
+  const CAND_KEY = "explainer-candidates-v1";
+  const [cand, setCand] = useState(() => {
+    const empty = { kind: null, busy: false, items: [], error: "", picked: "", past: [], reserved: {}, msg: "" };
+    try { const v = JSON.parse(localStorage.getItem(CAND_KEY) || "null"); if (v && Array.isArray(v.items) && v.items.length) return { ...empty, kind: v.kind, items: v.items, picked: v.picked || "", past: v.past || [], reserved: v.reserved || {} }; } catch (e) { /* ignore */ }
+    return empty;
+  });
+  useEffect(() => {
+    if (cand.busy) return;
+    try {
+      if (cand.items.length) localStorage.setItem(CAND_KEY, JSON.stringify({ kind: cand.kind, items: cand.items, picked: cand.picked, past: cand.past.slice(-300), reserved: cand.reserved, at: Date.now() }));
+      else localStorage.removeItem(CAND_KEY);
+    } catch (e) { /* ignore */ }
+  }, [cand.items, cand.kind, cand.picked, cand.past, cand.reserved, cand.busy]);
+  const [candFold, setCandFold] = useState(false); // 候補の一覧を畳む（▶）
+  const clearCandidates = () => { if (!confirm("候補の一覧（残り）を削除しますか？（予約済み・作成済みのテーマはそのままです）")) return; setCand((c) => ({ ...c, kind: null, items: [], error: "", picked: "", msg: "" })); };
   const [draftReloadKey, setDraftReloadKey] = useState(0); // 予約を足したら、自動ドラフトの欄を読み直す
   const [candRun, setCandRun] = useState(""); // 候補から作っている段階（参考情報の検索・URLの読み込み）
   const candNoteRef = useRef("");
   const candKindOf = (m) => (m === "keyword" ? "keyword" : "news");
   const findCandidates = async () => {
     const kind = candKindOf(mode);
+    setCandFold(false);
     setCand((c) => ({ kind, busy: true, items: [], error: "", picked: "", past: c.past, reserved: {}, msg: "" }));
     try {
       // 過去に動画にしたテーマ（作成済み）はなるべく候補に出さない。それでも出てきたものは「作成済み」として選べなくする（記録が読めなくても探す）
@@ -908,6 +924,52 @@ export default function ExplainerStudio() {
     } catch (e) { if (e?.code !== "ABORTED") setGenError(errMsg(e)); }
     finally { setGenBusy(false); setGenProgress(null); abortRef.current = null; }
   };
+  // 探した候補の一覧（入力欄を畳んでいても表示する）
+  const CandidateBox = () => ((mode === "news" || mode === "keyword") && cand.kind === candKindOf(mode) && (cand.busy || cand.items.length > 0 || cand.error) ? (
+
+                <div className="rounded p-2" style={{ background: C.bg, border: `1px solid ${C.borderSoft}` }}>
+                  <div className="flex items-center justify-between gap-2" style={{ marginBottom: candFold ? 0 : 6 }}>
+                    <span className="text-[11px] font-semibold cursor-pointer select-none" onClick={() => setCandFold((v) => !v)} title={candFold ? "候補の一覧を開く" : "候補の一覧を畳む"} style={{ color: C.textMuted }}><span style={{ color: C.teal }}>{candFold ? "▶ " : "▼ "}</span>{cand.kind === "keyword" ? "今話題のキーワード" : "最新のニュース"}の候補{cand.items.length ? `（${cand.items.length}件${cand.items.some(isMadeCandidate) ? `・うち作成済み${cand.items.filter(isMadeCandidate).length}件` : ""}）` : ""}<span className="font-normal" style={{ color: C.textDim }}>　クリックでこの画面ですぐ台本を作成／「すぐ作成（裏で）」「明日の朝に予約」で下書きとして予約</span></span>
+                    {!cand.busy && <button onClick={clearCandidates} title="候補の一覧（残り）を削除します。新しく「探す」を押すまで、一覧はこのまま残ります" className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-0.5 shrink-0" style={{ background: "transparent", color: C.rust, border: `1px solid ${C.rust}66`, cursor: "pointer" }}><X size={10} /> 削除</button>}
+                  </div>
+                  {!candFold && (<>
+                  {cand.busy && <div className="text-[11px] py-1" style={{ color: C.textDim }}>最新の報道から候補を探しています（30秒〜1分ほどかかります）…</div>}
+                  {cand.error && <div className="text-[11px] py-1" style={{ color: C.amber }}>{cand.error}</div>}
+                  {candRun && <div className="text-[11px] py-1" style={{ color: C.teal }}>{candRun}</div>}
+                  {cand.msg && <div className="text-[11px] py-1" style={{ color: /できませんでした|※/.test(cand.msg) ? C.amber : C.teal }}>{cand.msg}</div>}
+                  {cand.items.length > 0 && (
+                    <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
+                      {cand.items.map((it) => {
+                        const picked = cand.picked === it.theme;
+                        const made = isMadeCandidate(it);
+                        const rsv = cand.reserved?.[it.theme];
+                        const off = made || !!rsv;
+                        const small = { ...btn(), fontSize: 10, padding: "1px 6px" };
+                        return (
+                          <div key={it.theme} className="rounded px-2 py-1.5 flex flex-col" style={{ background: off ? "transparent" : picked ? "rgba(69,196,176,0.12)" : C.panel, border: `1px ${off ? "dashed" : "solid"} ${picked && !off ? C.teal : C.borderSoft}`, opacity: made ? 0.55 : (genBusy || candRun) && !picked ? 0.6 : 1 }}>
+                            <button onClick={() => pickCandidate(it)} disabled={genBusy || !!candRun || off} title={made ? "作成済みのテーマです（自動ドラフトの「作ったテーマの記録」にあります）" : rsv ? "予約済みのテーマです" : "クリックすると、この画面で参考情報の検索→台本の作成まで進めます"} className="text-left flex-1" style={{ background: "none", border: "none", padding: 0, cursor: off || genBusy || candRun ? "default" : "pointer" }}>
+                              <div className="text-[12px] font-semibold flex items-start gap-1.5" style={{ color: made ? C.textDim : C.text }}>
+                                {made && <span className="shrink-0 text-[10px] font-semibold px-1.5 rounded flex items-center gap-0.5" style={{ color: C.amber, border: `1px solid ${C.amber}`, marginTop: 1 }}><Check size={10} /> 作成済み</span>}
+                                {!made && rsv && <span className="shrink-0 text-[10px] font-semibold px-1.5 rounded flex items-center gap-0.5" style={{ color: C.teal, border: `1px solid ${C.teal}`, marginTop: 1 }}><Check size={10} /> {rsv === "now" ? "すぐ作成を予約済み" : "明日に予約済み"}</span>}
+                                <span>{it.theme}</span>
+                              </div>
+                              <div className="text-[10px] mt-0.5" style={{ color: C.textDim }}>{it.date ? `${Number(it.date.slice(5, 7))}/${Number(it.date.slice(8, 10))}　` : ""}{it.summary}</div>
+                            </button>
+                            {!off && (
+                              <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                                <button onClick={() => reserveCandidate(it, "now")} title="裏で（10分ごとの予約チェックで）台本と画像まで作り、「自動ドラフト」の下書きに保存します。この画面の作業はそのまま続けられます" className="rounded flex items-center gap-0.5" style={small}><Sparkles size={9} />すぐ作成（裏で）</button>
+                                <button onClick={() => reserveCandidate(it, "tomorrow")} title="明日の朝の自動生成で作ります（作成する時点の最新の状況も調べて反映します）" className="rounded flex items-center gap-0.5" style={small}><RotateCcw size={9} />明日の朝に予約</button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>)}
+                </div>
+              
+  ) : null);
   const handleGenerate = async (minutesOverride, opts = {}) => {
     const minutes = typeof minutesOverride === "number" ? minutesOverride : targetMinutes;
     if (!topic.trim()) { const m = "テーマ（ニュースやキーワード）を入力してください。"; setGenError(m); lastGenErrorRef.current = m; return; }
@@ -2949,6 +3011,7 @@ export default function ExplainerStudio() {
             <span className="flex items-center gap-1.5"><Sparkles size={13} style={{ color: C.teal }} /> テーマと参考情報{project && !inputOpen ? `：${project.topic}` : ""}</span>
             <ChevronRight size={14} style={{ transform: inputOpen ? "rotate(90deg)" : "none", transition: "transform .15s", color: C.textMuted }} />
           </button>
+          {!inputOpen && cand.items.length > 0 && <div className="mt-2 text-xs">{CandidateBox()}</div>}
           {inputOpen && (
             <div className="flex flex-col gap-3 mt-3 text-xs">
               <div className="flex flex-wrap gap-2 items-center">
@@ -2960,47 +3023,7 @@ export default function ExplainerStudio() {
                   <button onClick={findCandidates} disabled={cand.busy || genBusy || !!candRun} title="最新の報道から候補を10件探します。候補をクリックすると、参考情報の検索から台本の作成まで進めます" className="text-[11px] px-2.5 py-1.5 rounded flex items-center gap-1" style={{ ...btn("primary"), opacity: cand.busy || genBusy || candRun ? 0.6 : 1 }}><Search size={12} /> {cand.busy ? "探しています…" : mode === "keyword" ? "キーワードを探す" : "ニュースを探す"}</button>
                 )}
               </div>
-              {(mode === "news" || mode === "keyword") && cand.kind === candKindOf(mode) && (cand.busy || cand.items.length > 0 || cand.error) && (
-                <div className="rounded p-2" style={{ background: C.bg, border: `1px solid ${C.borderSoft}` }}>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="text-[11px] font-semibold" style={{ color: C.textMuted }}>{cand.kind === "keyword" ? "今話題のキーワード" : "最新のニュース"}の候補{cand.items.length ? `（${cand.items.length}件${cand.items.some(isMadeCandidate) ? `・うち作成済み${cand.items.filter(isMadeCandidate).length}件` : ""}）` : ""}<span className="font-normal" style={{ color: C.textDim }}>　クリックでこの画面ですぐ台本を作成／「すぐ作成（裏で）」「明日の朝に予約」で下書きとして予約</span></span>
-                    {!cand.busy && <button onClick={() => setCand((c) => ({ ...c, kind: null, items: [], error: "" }))} title="候補を閉じる" style={{ background: "none", border: "none", color: C.textDim, cursor: "pointer", padding: 0 }}><X size={13} /></button>}
-                  </div>
-                  {cand.busy && <div className="text-[11px] py-1" style={{ color: C.textDim }}>最新の報道から候補を探しています（30秒〜1分ほどかかります）…</div>}
-                  {cand.error && <div className="text-[11px] py-1" style={{ color: C.amber }}>{cand.error}</div>}
-                  {candRun && <div className="text-[11px] py-1" style={{ color: C.teal }}>{candRun}</div>}
-                  {cand.msg && <div className="text-[11px] py-1" style={{ color: /できませんでした|※/.test(cand.msg) ? C.amber : C.teal }}>{cand.msg}</div>}
-                  {cand.items.length > 0 && (
-                    <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
-                      {cand.items.map((it) => {
-                        const picked = cand.picked === it.theme;
-                        const made = isMadeCandidate(it);
-                        const rsv = cand.reserved?.[it.theme];
-                        const off = made || !!rsv;
-                        const small = { ...btn(), fontSize: 10, padding: "1px 6px" };
-                        return (
-                          <div key={it.theme} className="rounded px-2 py-1.5 flex flex-col" style={{ background: off ? "transparent" : picked ? "rgba(69,196,176,0.12)" : C.panel, border: `1px ${off ? "dashed" : "solid"} ${picked && !off ? C.teal : C.borderSoft}`, opacity: made ? 0.55 : (genBusy || candRun) && !picked ? 0.6 : 1 }}>
-                            <button onClick={() => pickCandidate(it)} disabled={genBusy || !!candRun || off} title={made ? "作成済みのテーマです（自動ドラフトの「作ったテーマの記録」にあります）" : rsv ? "予約済みのテーマです" : "クリックすると、この画面で参考情報の検索→台本の作成まで進めます"} className="text-left flex-1" style={{ background: "none", border: "none", padding: 0, cursor: off || genBusy || candRun ? "default" : "pointer" }}>
-                              <div className="text-[12px] font-semibold flex items-start gap-1.5" style={{ color: made ? C.textDim : C.text }}>
-                                {made && <span className="shrink-0 text-[10px] font-semibold px-1.5 rounded flex items-center gap-0.5" style={{ color: C.amber, border: `1px solid ${C.amber}`, marginTop: 1 }}><Check size={10} /> 作成済み</span>}
-                                {!made && rsv && <span className="shrink-0 text-[10px] font-semibold px-1.5 rounded flex items-center gap-0.5" style={{ color: C.teal, border: `1px solid ${C.teal}`, marginTop: 1 }}><Check size={10} /> {rsv === "now" ? "すぐ作成を予約済み" : "明日に予約済み"}</span>}
-                                <span>{it.theme}</span>
-                              </div>
-                              <div className="text-[10px] mt-0.5" style={{ color: C.textDim }}>{it.date ? `${Number(it.date.slice(5, 7))}/${Number(it.date.slice(8, 10))}　` : ""}{it.summary}</div>
-                            </button>
-                            {!off && (
-                              <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                                <button onClick={() => reserveCandidate(it, "now")} title="裏で（10分ごとの予約チェックで）台本と画像まで作り、「自動ドラフト」の下書きに保存します。この画面の作業はそのまま続けられます" className="rounded flex items-center gap-0.5" style={small}><Sparkles size={9} />すぐ作成（裏で）</button>
-                                <button onClick={() => reserveCandidate(it, "tomorrow")} title="明日の朝の自動生成で作ります（作成する時点の最新の状況も調べて反映します）" className="rounded flex items-center gap-0.5" style={small}><RotateCcw size={9} />明日の朝に予約</button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
+              {CandidateBox()}
               {(mode === "stock" || mode === "sp500") && (() => {
                 // [Stage E-15] 動画に使う実データの期間を表示する（ダッシュボードを開いた時点のデータが使われるため、古い・未取得に気づけるように）
                 const snap = primaryStockSnapshot();
