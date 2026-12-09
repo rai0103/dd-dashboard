@@ -11,6 +11,9 @@ import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadi
 import { findAcronyms, spelledVariants, lookupAcronymReadings } from "@/lib/explainer/acronyms";
 import { exportFolderName } from "@/lib/explainer/videoShortName";
 import { addTtsPauses } from "@/lib/explainer/readingPause";
+import { fixDateReadings } from "@/lib/explainer/dateReading";
+// 日付（年月日）の読みを自然な読みに直してから、息継ぎの「、」を足す
+const addTtsPausesWithDates = (reading, narration) => addTtsPauses(fixDateReadings(reading, narration), narration);
 import { shortDurations, shortRateFor, SHORT_SAFE_SEC, SHORT_MAX_SEC } from "@/lib/explainer/shortFit";
 import { slotSettings, removeKeywordFromSlot, prefersToday } from "@/lib/explainer/draftSlots";
 import NarrMixedBox from "@/components/NarrMixedBox";
@@ -108,7 +111,7 @@ const sliderInitValue = (key, fallback) => { const l = loadSliderLocks(); return
 const NARR_CONCURRENCY = 3;
 // 音声合成に渡す文。読み上げ文（ひらがな）の長いまとまりには、助詞のあとなどに「、」を足して息継ぎを増やす
 // （lib/explainer/readingPause.ts。字幕・ナレーション・画面の読み上げ文の欄は変えない）
-const ttsText = (sc) => addTtsPauses(sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(sc.reading, sc.narration), sc.narration)), sc.narration), sc.narration);
+const ttsText = (sc) => addTtsPausesWithDates(sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(sc.reading, sc.narration), sc.narration)), sc.narration), sc.narration);
 // テキスト欄の高さを中身に合わせる（スクロールバーを出さずに全文を表示する）
 /** 画像ファイルを、長い辺が maxSide 以下のJPEG（base64）にする（AIに参考画像として渡すため。大きすぎる画像は送らない） */
 async function imageFileToBase64Jpeg(file, maxSide = 1536) {

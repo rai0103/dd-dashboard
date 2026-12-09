@@ -2,7 +2,10 @@
 // 句読点の無いひらがなが長く続くと、音声合成の抑揚・間が不自然になるため（字幕・ナレーションの原文は変えない）。
 // 区切る位置は、ナレーション（漢字の文）で「助詞など（ひらがな）のあとに、漢字・カタカナ・数字・英字が続く」ところ。
 // ナレーションのひらがなの部分は読み上げ文にもそのまま出てくるので、前から順に読み上げ文の中の位置を探して対応させる。
+// 対応はまず kanaFix.ts の alignReading（ナレーションと読み上げ文の文字の対応）で取る。数字・日付の読み（「12月」＝じゅうにがつ）の
+// 途中の「に」「が」「は」を助詞と取り違えないため（以前は前から順に探していたので、「じゅうに、がつ」のように区切ることがあった）。
 // importは外部依存なしのため、`node --test` から直接実行できる。
+import { alignReading } from './kanaFix.ts';
 
 const PUNCT = /[、。，．！？!?\s「」『』（）()・…]/;
 const HIRA = /[ぁ-ゖー]/;
@@ -28,6 +31,40 @@ export function pauseCandidates(reading: string, narration: string): number[] {
 }
 type Cand = { pos: number; run: string; nextText: string };
 function pauseCandidatesDetailed(reading: string, narration: string): Cand[] {
+  const aligned = alignedCandidates(reading, narration);
+  if (aligned) return aligned;
+  return greedyCandidates(reading, narration);
+}
+/** 文字の対応（alignReading）から候補を出す。対応が取れなければ null */
+function alignedCandidates(reading: string, narration: string): Cand[] | null {
+  const n = String(narration || ''), r = String(reading || '');
+  if (!n || !r) return null;
+  const al = alignReading(n, r);
+  if (!al) return null;
+  const { toks, spans } = al;
+  const rr = Array.from(r);
+  const out: Cand[] = [];
+  let i = 0;
+  while (i < toks.length) {
+    if (toks[i].kind !== 'hira') { i++; continue; }
+    // ひらがなの並び（長音「ー」もふくめる）
+    let k = i, run = '';
+    while (k < toks.length && (toks[k].kind === 'hira' || (toks[k].kind === 'long' && k > i))) { run += toks[k].text; k++; }
+    const next = toks[k];
+    const end = spans[k - 1][1];
+    // 並びの最後の文字が読み上げ文の同じ文字に対応していて、そのあとに漢字・カタカナ・数字などが続くとき
+    const lastOk = end > 0 && rr[end - 1] === run[run.length - 1];
+    if (next && (next.kind === 'other' || next.kind === 'kata') && lastOk && breakable(run)) {
+      let nextText = '';
+      for (let x = k; x < toks.length && nextText.length < 3; x++) nextText += toks[x].text;
+      out.push({ pos: end, run, nextText: nextText.slice(0, 3) });
+    }
+    i = k;
+  }
+  return out;
+}
+/** 対応が取れないとき：ナレーションのひらがなの並びを、前から順に読み上げ文の中で探す（数字のすぐあとの候補は使わない） */
+function greedyCandidates(reading: string, narration: string): Cand[] {
   const out: Cand[] = [];
   const n = String(narration || '');
   const r = String(reading || '');
@@ -46,7 +83,9 @@ function pauseCandidatesDetailed(reading: string, narration: string): Cand[] {
     ptr = at + run.length;
     const next = n[k];
     // 並びのあとに漢字・カタカナ・数字・英字が続き（句読点・文末ではない）、区切ってよい語尾なら候補
-    if (next && !PUNCT.test(next) && breakable(run)) out.push({ pos: ptr, run, nextText: n.slice(k, k + 3) });
+    // 直前が数字（日付・金額など）のときは、読みの長さが読めず位置を取り違えやすいので使わない
+    const prevDigit = /[0-9０-９]/.test(n.slice(i, j));
+    if (next && !PUNCT.test(next) && breakable(run) && !prevDigit) out.push({ pos: ptr, run, nextText: n.slice(k, k + 3) });
     i = k;
   }
   return out;
