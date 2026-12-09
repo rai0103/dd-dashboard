@@ -11,6 +11,7 @@ import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadi
 import { findAcronyms, spelledVariants, lookupAcronymReadings } from "@/lib/explainer/acronyms";
 import { exportFolderName } from "@/lib/explainer/videoShortName";
 import { addTtsPauses } from "@/lib/explainer/readingPause";
+import { shortDurations, shortRateFor, SHORT_SAFE_SEC, SHORT_MAX_SEC } from "@/lib/explainer/shortFit";
 import { slotSettings, removeKeywordFromSlot, prefersToday } from "@/lib/explainer/draftSlots";
 import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
@@ -2084,7 +2085,8 @@ export default function ExplainerStudio() {
   // ナレーション音声を、同時に NARR_CONCURRENCY 場面ずつ作る（1場面ずつより速い。結果は場面の順番どおり）。
   // 同じ条件の音声は AudioMixer が覚えているので、作り済みの場面はすぐ返る（直した場面だけ作り直す）。
   // isStale()：true を返したら残りを作らずに打ち切る（台本が変わったときの先読み用）
-  const synthNarrations = async (list, { onStep, timeoutSec, concurrency = NARR_CONCURRENCY, isStale, strict = false } = {}) => {
+  const synthNarrations = async (list, { onStep, timeoutSec, concurrency = NARR_CONCURRENCY, isStale, strict = false, rateOverride = null } = {}) => {
+    const rate0 = rateOverride || rate;
     // strict（書き出し）：AivisSpeechに繋がらなくても、ほかの声で代用しない（エラーで止める）
     const fb = strict ? "" : nonAivisVoiceChoices[0] ?? "";
     let voice = voiceIndex;
@@ -2095,7 +2097,7 @@ export default function ExplainerStudio() {
         if (isStale?.()) return;
         const i = next++;
         try {
-          const job = mixer().fetchNarrationBufferSmart(ttsText(list[i]), rate, voice, pitch, fb);
+          const job = mixer().fetchNarrationBufferSmart(ttsText(list[i]), rate0, voice, pitch, fb);
           const { buffer, usedFallback } = timeoutSec
             ? await Promise.race([job, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(`場面${i + 1}のナレーション音声が${timeoutSec}秒たってもできません。AivisSpeech（使っている場合）と、dd-dashboard serverの画面にエラーが出ていないか確認してください。`), { code: "TTS_TIMEOUT" })), timeoutSec * 1000))])
             : await job;
@@ -2113,11 +2115,14 @@ export default function ExplainerStudio() {
     if (fatal) throw fatal;
     return { bufs, failed, stale: done < list.length };
   };
-  const prepareAudio = async (list = scenes, { onStep, timeoutSec, isStale, strict = false } = {}) => {
-    const own = list === scenes;
+  // tight：ショートの書き出し用。ナレーションの前後の間を詰める（lib/explainer/shortFit.ts）。rateOverride：この回だけ声の速さを変える
+  const prepareAudio = async (list = scenes, { onStep, timeoutSec, isStale, strict = false, tight = false, rateOverride = null } = {}) => {
+    const own = list === scenes && !tight && !rateOverride;
     if (own) setTtsError(false);
-    const { bufs, failed } = await synthNarrations(list, { onStep, timeoutSec, strict, ...(isStale ? { isStale } : {}) });
-    const durs = list.map((s, i) => Math.max(s.minSec || 3, bufs[i] ? 0.3 + bufs[i].duration + 0.8 : 0));
+    const { bufs, failed } = await synthNarrations(list, { onStep, timeoutSec, strict, rateOverride, ...(isStale ? { isStale } : {}) });
+    const durs = tight
+      ? shortDurations(bufs.map((b) => (b ? b.duration : null)), list.map((s) => s.minSec || 3)).durs
+      : list.map((s, i) => Math.max(s.minSec || 3, bufs[i] ? 0.3 + bufs[i].duration + 0.8 : 0));
     const starts = []; durs.reduce((acc, d) => { starts.push(acc); return acc + d; }, 0);
     const total = durs.reduce((a, b) => a + b, 0);
     if (own) {
@@ -2126,7 +2131,7 @@ export default function ExplainerStudio() {
       if (!failed) setNarrMeasure({ rate, secs: bufs.map((b) => (b ? b.duration : 0)) });
     }
     if (failed) setTtsError(true);
-    return { bufs, durs, starts, total, failed };
+    return { bufs, durs, starts, total, failed, speech: bufs.reduce((a, b) => a + (b ? b.duration : 0), 0) };
   };
   // [ナレーション音声の先読み] 台本ができた・直したら、プレビュー再生を押す前に、裏でナレーション音声を作っておく
   // （直した場面だけ作り直す）。全部できたら実際の長さも表示する。プレビュー再生の準備は、作り済みの音声を使うのですぐ終わる。
@@ -2477,8 +2482,23 @@ export default function ExplainerStudio() {
         layout: wideLayout ? "full" : "avatar", theme: fullLayout ? "weekly" : "standard",
       });
       const audioStream = mixer().startRecordingTap();
-      const pr = await prepareAudio(list, { timeoutSec: 120, strict: true, isStale: () => exportCancelRef.current, onStep: (k, n) => setExportStage(`${stageLabel ? `${stageLabel}・` : ""}ナレーション音声を準備中（${k}/${n}）`) });
+      const audioStep = (k, n) => setExportStage(`${stageLabel ? `${stageLabel}・` : ""}ナレーション音声を準備中（${k}/${n}）`);
+      let pr = await prepareAudio(list, { timeoutSec: 120, strict: true, tight: fmt === "short", isStale: () => exportCancelRef.current, onStep: audioStep });
       if (exportCancelRef.current) throw EXPORT_CANCELLED();
+      // ショートは、YouTubeでショートとして扱われる長さに収める：間を詰めても60秒を超えるなら声を速くし、3分を超えるなら書き出さない
+      let shortNote = "";
+      if (fmt === "short") {
+        const r2 = shortRateFor(pr.total, pr.speech, rate, SHORT_SAFE_SEC);
+        if (r2 && r2 > rate + 0.01) {
+          setExportStage(`${stageLabel ? `${stageLabel}・` : ""}60秒に収めるため、声を${r2.toFixed(2)}xにして作り直し中`);
+          const before = pr.total;
+          pr = await prepareAudio(list, { timeoutSec: 120, strict: true, tight: true, rateOverride: r2, isStale: () => exportCancelRef.current, onStep: audioStep });
+          if (exportCancelRef.current) throw EXPORT_CANCELLED();
+          shortNote = `ショートは${Math.round(before)}秒だったため、声を${r2.toFixed(2)}xにして${Math.round(pr.total)}秒に縮めました`;
+        }
+        if (pr.total > SHORT_MAX_SEC) throw Object.assign(new Error(`ショートが${Math.round(pr.total)}秒あり、YouTubeのショートの上限（3分）を超えるため書き出しを止めました。「ショートを作り直す」で短くしてください。`), { code: "SHORT_TOO_LONG" });
+        if (pr.total > SHORT_SAFE_SEC) shortNote = `${shortNote ? `${shortNote}。` : ""}ショートは${Math.round(pr.total)}秒です（60秒を超えますが、3分以内なのでショートとして扱われます）`;
+      }
       setExportStage(stageLabel ? `${stageLabel}・録画中` : "録画中");
       r.setDurations(pr.durs); r.setNarration(pr.bufs);
       const animMs = Math.round(pr.total * 1000), totalMs = animMs + 300;
@@ -2537,7 +2557,7 @@ export default function ExplainerStudio() {
       else if (thumbBlob) files.push({ name: `${names.thumb}.png`, blob: thumbBlob });
       const tags = project.youtube.tags || [];
       files.push({ name: `${names.thumb}_概要欄.txt`, blob: new Blob(["﻿" + descriptionText(names.title, descriptionFor(fmt), tags)], { type: "text/plain;charset=utf-8" }) });
-      return { files, names, failed: pr.failed, webm: ext === "webm" };
+      return { files, names, failed: pr.failed, webm: ext === "webm", shortNote, seconds: pr.total };
     } finally {
       if (handle) { try { await handle.stop(); } catch (e2) { /* ignore */ } }
       canvas.remove();
@@ -2611,7 +2631,7 @@ export default function ExplainerStudio() {
           written.push({ parent: where ? parent : null, folder: res.names.folder, names: res.files.map((f) => f.name) });
           if (exportCancelRef.current) throw EXPORT_CANCELLED();
         }
-        notes.push(where ? `${where}（${res.files.map((f) => f.name).join("、")}）` : `ダウンロードフォルダ（${res.files.map((f) => f.name).join("、")}）`);
+        notes.push((where ? `${where}（${res.files.map((f) => f.name).join("、")}）` : `ダウンロードフォルダ（${res.files.map((f) => f.name).join("、")}）`) + (res.shortNote ? `［${res.shortNote}］` : fmt === "short" ? `［ショート ${Math.round(res.seconds)}秒］` : ""));
         anyFailed ||= res.failed; anyWebm ||= res.webm;
         setExportNote(`保存しました：${notes.join(" ／ ")}`);
       }
@@ -2619,7 +2639,11 @@ export default function ExplainerStudio() {
       if (anyFailed) alert("一部のナレーションを動画に入れられませんでした。ローカルTTSサーバー（npm run dev:video）またはAivisSpeechが起動しているかご確認ください。");
       if (anyWebm && !autorun) alert(`${fmts.length > 1 ? "長尺・ショートとも" : ""}WebM形式で保存しました（MP4はYouTube側の取り込み処理が時々失敗するため、より安定するWebMを使っています）。YouTubeにはそのままアップロードできます。`);
     } catch (err) {
-      if (err?.code === "VOICE_UNAVAILABLE") {
+      if (err?.code === "SHORT_TOO_LONG") {
+        setExportError(err.message);
+        lastExportErrorRef.current = err;
+        if (!autorun) alert(`書き出しエラー：${err.message}`);
+      } else if (err?.code === "VOICE_UNAVAILABLE") {
         setExportError(`${err.message}（動画の書き出しを止めました）`);
         lastExportErrorRef.current = err;
         if (!autorun) alert(`書き出しエラー：${err.message}`);
