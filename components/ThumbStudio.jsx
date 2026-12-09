@@ -59,12 +59,12 @@ export function makeThumbSourceGetter(project, imageEls, cache) {
 }
 
 /** 保存用のサムネ画像（1280×720）。PNGが2MB（YouTubeの上限）を超えるときはJPEGにする */
-export async function renderThumbBlob(design, getSource) {
+export async function renderThumbBlob(design, getSource, size = { w: THUMB_W, h: THUMB_H }) {
   try { await document.fonts?.load?.(`900 100px "Zen Kaku Gothic New"`); } catch (e) { /* 無くても描く */ }
   const canvas = document.createElement("canvas");
-  canvas.width = THUMB_W; canvas.height = THUMB_H;
+  canvas.width = size.w; canvas.height = size.h;
   const ctx = canvas.getContext("2d");
-  drawThumbDesign(ctx, design, { getSource });
+  drawThumbDesign(ctx, design, { getSource }, size.w, size.h);
   const png = await new Promise((res) => canvas.toBlob(res, "image/png"));
   if (png && png.size <= 1.95 * 1024 * 1024) return { blob: png, ext: "png" };
   const jpg = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.9));

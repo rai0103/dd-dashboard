@@ -242,7 +242,8 @@ export function drawThumbDesign(c: Ctx, d: ThumbDesign, env: ThumbDrawEnv, W = T
   // 文字（倍率を上げると、文字の枠を画像の側まで広げて大きく描く）
   const measure: MeasureFn = (s, px) => { setFont(c, px); return c.measureText(s).width; };
   const TB = textBox(R.text, d.layout, d.textScale ?? 1, W, H);
-  const base = fitTextSize(d.lines, TB, measure, Math.round((d.layout === 'overlay' ? 170 : 150) * (d.textScale ?? 1)));
+  const unit = Math.min(W, H) / THUMB_H; // 縦型（ショート）でも同じ見た目になるよう、短い辺に合わせて大きさを変える
+  const base = fitTextSize(d.lines, TB, measure, Math.round((d.layout === 'overlay' ? 170 : 150) * (d.textScale ?? 1) * unit));
   const scale = (l: ThumbLine) => SIZES.find((s) => s.key === l.size)?.scale ?? 1;
   const heights = d.lines.map((l) => base * scale(l) * (l.box ? 1.32 : 1.16));
   const total = heights.reduce((a, b) => a + b, 0);
@@ -275,7 +276,7 @@ export function drawThumbDesign(c: Ctx, d: ThumbDesign, env: ThumbDrawEnv, W = T
 
   // 左上の帯（ラベル）
   if (d.badge) {
-    const px = Math.round(H * 0.052);
+    const px = Math.round(Math.min(W, H) * 0.052);
     setFont(c, px);
     const bw = c.measureText(d.badge).width + px * 1.1, bh = px * 1.5;
     const bx = d.layout === 'textRight' ? W - bw - W * 0.025 : W * 0.025, by = H * 0.035;
@@ -303,6 +304,21 @@ export function textBox(t: Rect, layout: ThumbLayout, scale: number, W = THUMB_W
     default: { const h = Math.min(H - pad * 2, t.h * scale); return { ...t, y: Math.max(pad, t.y + (t.h - h) / 2), h }; }
   }
 }
+
+/**
+ * ショート（縦型 1080×1920）のサムネの構成：長尺のサムネの構成（無ければタイトルから）をもとに、縦に合う形へ直す。
+ * 文字左・文字右は文字上に、左右2分割は上下2分割にする。画像が選ばれていなければ、動画の写真（無ければ図表）を入れる
+ */
+export function shortThumbFrom(base: ThumbDesign | null, o: { title: string; kicker?: string; sources: { key: string; kind: 'photo' | 'ai' | 'chart' }[] }): ThumbDesign | null {
+  const b = base ?? fallbackThumb({ thumbnailText: o.title, title: o.title, kicker: o.kicker, sources: o.sources });
+  const photo = o.sources.find((s) => s.kind !== 'chart') ?? o.sources[0];
+  const sources = b.sources.length ? b.sources : photo ? [photo.key] : [];
+  if (!sources.length) return null; // 入れる画像が無い
+  const layout: ThumbLayout = b.layout === 'textBottom' || b.layout === 'overlay' ? b.layout : 'textTop';
+  const imageMode: ThumbImageMode = b.imageMode === 'single' || sources.length < 2 ? 'single' : 'splitV';
+  return normalizeThumb({ ...b, layout, imageMode, sources });
+}
+export const SHORT_THUMB = { w: 1080, h: 1920 };
 
 /** AIが使えないときのおすすめ：サムネの文字（またはタイトル）を2〜3行に分け、写真があれば文字左・画像右にする */
 export function fallbackThumb(o: { thumbnailText?: string; title: string; kicker?: string; sources: { key: string; kind: 'photo' | 'ai' | 'chart' }[] }): ThumbDesign {

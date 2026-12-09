@@ -73,3 +73,16 @@ test('文字の大きさの倍率：文字の枠を画像の側へ広げる・�
   assert.equal(normalizeThumb({ badgeColor: 'pink' }).badgeColor, 'red');
   assert.deepEqual(textToLines('合併｜赤｜特大'), [{ text: '合併', color: 'red', size: 'XL' }]);
 });
+
+test('ショートのサムネ：長尺の構成を縦型に直し、画像を入れる', async () => {
+  const { shortThumbFrom } = await import('./thumbDesign.ts');
+  const long = normalizeThumb({ lines: [{ text: 'テカン株', color: 'yellow', size: 'L' }], layout: 'textLeft', imageMode: 'splitH', sources: ['img:a', 'img:b'], badge: '速報解説', badgeColor: 'teal', bg: 'transparent' });
+  const s = shortThumbFrom(long, { title: 't', sources: [] })!;
+  assert.equal(s.layout, 'textTop'); assert.equal(s.imageMode, 'splitV');
+  assert.deepEqual(s.sources, ['img:a', 'img:b']); assert.equal(s.badgeColor, 'teal'); assert.equal(s.bg, 'transparent');
+  // 長尺の構成が無ければ、タイトルと動画の写真で作る
+  const s2 = shortThumbFrom(null, { title: 'テカン株ほぼ倍増', kicker: '速報解説', sources: [{ key: 'scene:x', kind: 'chart' }, { key: 'img:p', kind: 'photo' }] })!;
+  assert.deepEqual(s2.sources, ['img:p']); assert.equal(s2.layout, 'textTop'); assert.ok(s2.lines.length > 0);
+  // 画像が1枚も無ければ作らない
+  assert.equal(shortThumbFrom(null, { title: 't', sources: [] }), null);
+});

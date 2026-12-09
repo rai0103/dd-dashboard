@@ -49,7 +49,7 @@ import DraftPanel from "@/components/DraftPanel";
 import { addDraftHistory, exportDraft, backupProject, getDraftState, saveDraftSchedule, saveDraftStatus, startUrgentDrafts, trendingThemes, findThemeCandidates, setHistorySequel, isSimilarTheme, THEME_GENRES, pickGenres } from "@/lib/explainer/autoDraft";
 import { safeFileName, canPickFolder, getSavedFolder, pickFolder, ensureWritable, saveBundle, removeBundle, descriptionText } from "@/lib/explainer/exportBundle";
 import { ThumbPreview, ThumbEditor, thumbSourcesOf, makeThumbSourceGetter, renderThumbBlob } from "@/components/ThumbStudio";
-import { normalizeThumb, fallbackThumb } from "@/lib/explainer/thumbDesign";
+import { normalizeThumb, fallbackThumb, shortThumbFrom, SHORT_THUMB } from "@/lib/explainer/thumbDesign";
 import { exportVideoProfile, importVideoProfile } from "@/lib/videoProfileSnapshot";
 import AutoScheduleStudio from "@/components/AutoScheduleStudio";
 import { VISUAL_KINDS, ICON_NAMES } from "@/lib/explainer/types";
@@ -2419,6 +2419,8 @@ export default function ExplainerStudio() {
   useEffect(() => { if (!project) setThumbMode(false); }, [project]);
   useEffect(() => { if (isPlaying && thumbMode) setThumbMode(false); }, [isPlaying]); // 再生したら動画の画面に戻す
   const openThumbMode = () => { if (isPlayingRef.current) handlePause(); setFormat("long"); setThumbSaveNote(""); setThumbMode(true); };
+  // ショートのサムネの構成（アバターを出さないとき）：長尺のサムネの構成をもとに縦型に直す。画像が無ければ null（タイトル画面の1コマを使う）
+  const shortThumbDesign = () => (project ? shortThumbFrom(thumbDesign, { title: (project.youtube?.shortTitle || "").replace(/#\S+/g, "").trim() || project.youtube?.thumbnailText || project.videoTitle, kicker: project.kicker, sources: thumbSources }) : null);
   const saveDesignedThumb = async () => {
     if (!thumbDesign) return;
     const { blob, ext } = await renderThumbBlob(thumbDesign, getThumbSource);
@@ -2427,6 +2429,7 @@ export default function ExplainerStudio() {
 
   const handleThumbnail = async () => {
     if (format === "long" && thumbDesign) { await saveDesignedThumb(); return; }
+    if (format === "short" && !avatarOn) { const sd = shortThumbDesign(); if (sd) { const { blob, ext } = await renderThumbBlob(sd, getThumbSource, SHORT_THUMB); if (blob) { download(blob, `${exportNames("short").thumb}.${ext}`); return; } } }
     const r = rendererRef.current, canvas = canvasRef.current; if (!r || !canvas || !project) return;
     if (isPlayingRef.current) handlePause();
     const durs = sceneDurs.length === scenes.length ? sceneDurs : estDurs;
@@ -2556,6 +2559,8 @@ export default function ExplainerStudio() {
       // 長尺は、サムネの画面で作ったサムネがあればそれを使う（無ければタイトル画面の1コマ）
       let designed = null;
       if (fmt === "long" && thumbDesign) { try { designed = await renderThumbBlob(thumbDesign, getThumbSource); } catch (e) { designed = null; } }
+      // ショートは、アバターを出さないとタイトルの画面だけで単調になるため、動画の画像を入れたサムネにする（長尺のサムネの構成をもとに縦型で）
+      if (fmt === "short" && !avatarOn) { const sd = shortThumbDesign(); if (sd) { try { designed = await renderThumbBlob(sd, getThumbSource, SHORT_THUMB); } catch (e) { designed = null; } } }
       if (designed?.blob) files.push({ name: `${names.thumb}.${designed.ext}`, blob: designed.blob });
       else if (thumbBlob) files.push({ name: `${names.thumb}.png`, blob: thumbBlob });
       const tags = project.youtube.tags || [];
