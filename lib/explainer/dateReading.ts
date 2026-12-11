@@ -54,16 +54,52 @@ export function dateKana(text: string): string | null {
   return y + mo + d;
 }
 
-/** 今の読みが、日付の読みとして置き換えてよいものか（対応の取り違えで別の語を壊さないための確認） */
-function looksLikeDateReading(cur: string, text: string): boolean {
-  const m = DATE_RE.exec(toHalf(text))!;
-  if (!cur) return false;
-  if (m[3]) return /(か|にち|たち)$/.test(cur);
-  if (m[2]) return /がつ$/.test(cur);
-  return /ねん$/.test(cur);
+/** ひらがなの数の読みを数に戻す（にせんにじゅうろく → 2026、いっせん → 1000）。読めなければ null */
+export function kanaNumber(s: string): number | null {
+  if (!s) return null;
+  const DIG: [RegExp, number][] = [[/^(いち|いっ)/, 1], [/^に/, 2], [/^さん/, 3], [/^(よん|よ|し)/, 4], [/^ご/, 5], [/^(ろく|ろっ)/, 6], [/^(なな|しち)/, 7], [/^(はち|はっ)/, 8], [/^(きゅう|く)/, 9]];
+  const UNIT: [RegExp, number][] = [[/^(せん|ぜん)/, 1000], [/^(ひゃく|びゃく|ぴゃく)/, 100], [/^(じゅう|じゅっ|じっ)/, 10]];
+  let rest = s, total = 0, pending: number | null = null;
+  while (rest) {
+    const u = UNIT.find(([re]) => re.test(rest));
+    if (u) { total += (pending ?? 1) * u[1]; pending = null; rest = rest.replace(u[0], ''); continue; }
+    const d = DIG.find(([re]) => re.test(rest));
+    if (d && pending == null) { pending = d[1]; rest = rest.replace(d[0], ''); continue; }
+    return null;
+  }
+  return total + (pending ?? 0) || null;
+}
+const DAY_BY_KANA: Record<string, number> = Object.fromEntries(Object.entries(DAY_SPECIAL).map(([d, k]) => [k, Number(d)]));
+/** 日付の読み（「にせんにじゅうろくねんじゅうにがつはちにち」等）を年・月・日の数に戻す。読めなければ null */
+export function parseDateKana(cur: string): { y?: number; m?: number; d?: number } | null {
+  const mt = /^(?:(.+?)ねん)?(?:(.+?)がつ)?(.*)$/.exec(cur);
+  if (!mt) return null;
+  const out: { y?: number; m?: number; d?: number } = {};
+  if (mt[1]) { const y = kanaNumber(mt[1]); if (y == null) return null; out.y = y; }
+  if (mt[2]) { const m = kanaNumber(mt[2]); if (m == null) return null; out.m = m; }
+  if (mt[3]) {
+    const dk = mt[3];
+    if (DAY_BY_KANA[dk]) out.d = DAY_BY_KANA[dk];
+    else { const m2 = /^(.+)にち$/.exec(dk); const d = m2 ? kanaNumber(m2[1]) : null; if (d == null) return null; out.d = d; }
+  }
+  return out;
 }
 
-/** 読み上げ文の日付の読みを、自然な読みに直す（ナレーションの日付だけのかたまりに当たる部分を置き換える） */
+/**
+ * 今の読みを直してよいか：今の読みを年・月・日の数に戻し、ナレーションの日付と同じ数のときだけ直す（読み方だけを直す。例：はちにち→ようか）。
+ * 数が違う・読めないとき（対応の取り違え。例：年のあとに「、」があって月日だけに当たった、「10〜11月」の範囲など）は直さない。
+ * 以前は年・月・日の読みの形だけを見ていたため、年が2回になったり、範囲の「から」が消えたりした。
+ */
+function sameDate(cur: string, text: string): boolean {
+  const m = DATE_RE.exec(toHalf(text))!;
+  const p = parseDateKana(cur);
+  if (!p) return false;
+  const want = { y: m[1] ? Number(m[1]) : undefined, m: m[2] ? Number(m[2]) : undefined, d: m[3] ? Number(m[3]) : undefined };
+  return p.y === want.y && p.m === want.m && p.d === want.d;
+}
+const PUNCT_R = /[、。，．,.！？!?「」『』（）()\s・…〜~ー-]/;
+
+/** 読み上げ文の日付の読みを、自然な読みに直す（ナレーションの日付だけのかたまりに当たる部分を、同じ日付の読みのときだけ置き換える） */
 export function fixDateReadings(reading: string, narration: string): string {
   if (!reading || !narration || !/\d|[０-９]/.test(narration) || !/[年月日]/.test(narration)) return reading;
   const al = alignReading(narration, reading);
@@ -74,9 +110,17 @@ export function fixDateReadings(reading: string, narration: string): string {
     if (t.kind !== 'other') return;
     const want = dateKana(t.text);
     if (!want) return;
+    // 「1日」だけ（月が無い）は、日付（ついたち）か日数（いちにち：1日あたり 等）か分からないので直さない
+    if (/^[1１]日$/.test(t.text)) return;
+    // 範囲（2028〜29年・10〜11月）の一部は直さない
+    const prev = al.toks[i - 1], next = al.toks[i + 1];
+    if ((prev && /[〜~～\-－–—]/.test(prev.text)) || (next && /[〜~～\-－–—]/.test(next.text))) return;
     const [a, b] = al.spans[i];
     const cur = r.slice(a, b).join('');
-    if (cur === want || !looksLikeDateReading(cur, t.text)) return;
+    if (!cur || cur === want || !sameDate(cur, t.text)) return;
+    // 前後の境目が、ナレーションの前後の文字と合っているか（ずれた対応で直さない）
+    const okEdge = (tok: typeof prev, ch: string | undefined) => !tok || (tok.kind === 'hira' ? ch === tok.text : tok.kind === 'punct' ? (ch === undefined || PUNCT_R.test(ch)) : false);
+    if (!okEdge(prev, r[a - 1]) || !okEdge(next, r[b])) return;
     reps.push({ a, b, s: want });
   });
   if (!reps.length) return reading;

@@ -205,7 +205,8 @@ export function applyReadingDict(reading: string, narration: string): string {
   // 最後に、制作者が前後の文字ごと直した読みを、そのとおりに当てはめる（語がナレーションにある場合。語の無い項目は常に）
   for (const e of dict) {
     if (!e.ctx?.length || (e.word && !narr.includes(e.word))) continue;
-    for (const c of e.ctx.slice().sort((a, b) => b.from.length - a.from.length)) r = r.split(c.from).join(c.to);
+    // 2文字以下の短い「直す前」（例：せん→いっせん）は、文中のほかの語（にせん・せんきょ 等）まで変えてしまうので当てはめない
+    for (const c of e.ctx.slice().sort((a, b) => b.from.length - a.from.length)) { if (c.from.length >= 3) r = r.split(c.from).join(c.to); }
   }
   return r;
 }
