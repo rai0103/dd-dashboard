@@ -136,7 +136,7 @@ export function applyTermReadings(s: string): string {
 
 export function sanitizeReading(reading: string, narration: string): { reading: string; ok: boolean } {
   let r = katakanaToHiragana(str(reading, 2000)).replace(/[「」『』（）()【】［］\[\]"“”'’]/g, '').replace(/[！!？?]/g, '。').replace(/[，,]/g, '、').replace(/[．.]/g, '。').replace(/[・]/g, '、');
-  r = r.replace(/\s+/g, '').replace(/、{2,}/g, '、').replace(/。{2,}/g, '。');
+  r = r.replace(/\s+/g, '').replace(/、{2,}/g, '、').replace(/。{2,}/g, '。').replace(/ー{2,}/g, 'ー');
   // [Stage G-1] AIが時々間違える読み方の安全網（システムプロンプトでも指示しているが、生成後にも補正する）。
   // 「からく」→「げらく」は「からくり」との混同を避けるため、直後が「り」でないときだけ置き換える。
   // 「だっしゅぼーど」は「ダッシュボード」の読みそのものなので、同じく「過去の実績」の読みに置き換える。

@@ -63,3 +63,19 @@ test('KDDI：DD→どろーだうんの統一で「けーどろーだうんあ�
   assert.equal(applyReadingDict('えーびーどろーだうん', 'ほかの文'), 'えーびーどろーだうん'); // 語がナレーションに無ければ当てない
   setUserReadings([]);
 });
+
+test("正しい読みの一部になっている間違った読みで「ー」が増えない（何度当てはめても同じ）", async () => {
+  const m = await import("./readingDict.ts");
+  m.setUserReadings([{ word: "GPT", reading: "じーぴーてぃー", wrong: ["じいぴーてぃー", "じーぴーてぃ"], auto: true }, { word: "IT", reading: "あいてぃー", wrong: ["あいてぃーーーー"] }]);
+  const n = "対話型AIのチャットGPTを手がける米国のオープンAIなど";
+  let r = "たいわがたえーあいのちゃっとじーぴーてぃーをてがける";
+  for (let i = 0; i < 5; i++) r = m.applyReadingDict(r, n);
+  assert.equal(r, "たいわがたえーあいのちゃっとじーぴーてぃーをてがける");
+  // 以前に増えてしまった「ー」は1つに戻す
+  assert.equal(m.applyReadingDict("ちゃっとじーぴーてぃーーーーーをてがける", n), "ちゃっとじーぴーてぃーをてがける");
+  // 間違った読みは直す
+  assert.equal(m.applyReadingDict("ちゃっとじいぴーてぃーを", n), "ちゃっとじーぴーてぃーを");
+  // 正しい読みの一部になる間違った読みは辞書に入れない
+  assert.deepEqual(m.getUserReadings().find((e) => e.word === "GPT")!.wrong, ["じいぴーてぃー"]);
+  m.setUserReadings([]);
+});

@@ -7,13 +7,14 @@
 // 違い：台本は「テーマ＋参考情報（テキスト・URL・PDF）」からAIが作る。図解はすべて自作の図形・アイコンで描く（著作権・肖像権への配慮）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fixHaForTts } from "@/lib/explainer/kanaFix";
-import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, readingEditContext, BUILTIN_READINGS, getReadingDict } from "@/lib/explainer/readingDict";
+import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, readingEditContext, BUILTIN_READINGS, getReadingDict, collapseLongVowels } from "@/lib/explainer/readingDict";
 import { findAcronyms, spelledVariants, lookupAcronymReadings } from "@/lib/explainer/acronyms";
 import { exportFolderName } from "@/lib/explainer/videoShortName";
 import { addTtsPauses } from "@/lib/explainer/readingPause";
 import { fixDateReadings } from "@/lib/explainer/dateReading";
 // 日付（年月日）の読みを自然な読みに直してから、息継ぎの「、」を足す
-const addTtsPausesWithDates = (reading, narration) => addTtsPauses(fixDateReadings(reading, narration), narration);
+const addTtsPausesWithDates = (reading, narration) => addTtsPauses(fixDateReadings(collapseLongVowelsTts(reading), narration), narration);
+const collapseLongVowelsTts = (s) => String(s || "").replace(/ー{2,}/g, "ー"); // 長音「ー」が続くと、音声合成がその分だけ伸ばして読むため1つにする
 import { shortDurations, shortRateFor, SHORT_SAFE_SEC, SHORT_MAX_SEC } from "@/lib/explainer/shortFit";
 import { slotSettings, removeKeywordFromSlot, prefersToday } from "@/lib/explainer/draftSlots";
 import NarrMixedBox from "@/components/NarrMixedBox";
@@ -1318,6 +1319,15 @@ export default function ExplainerStudio() {
   const readingDictNewestFirst = useMemo(() => readingDict.map((e, i) => ({ e, i })).sort((a, b) => (b.e.at || 0) - (a.e.at || 0) || a.i - b.i).map((x) => x.e), [readingDict]);
   const [dictWord, setDictWord] = useState("");
   const [dictKana, setDictKana] = useState("");
+  // 以前の不具合で読み上げ文に「ー」が続けて入ってしまった台本（じーぴーてぃーーーー 等）は、開いたときに1つに直す
+  useEffect(() => {
+    if (!project) return;
+    const bad = (l) => (l || []).some((x) => x.reading && /ー{2,}/.test(x.reading));
+    if (!bad(project.longScenes) && !bad(project.shortScenes)) return;
+    const fix = (l) => (l || []).map((x) => (x.reading && /ー{2,}/.test(x.reading) ? { ...x, reading: collapseLongVowels(x.reading) } : x));
+    setProject((p) => (p ? { ...p, longScenes: fix(p.longScenes), shortScenes: fix(p.shortScenes) } : p));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project]);
   const applyDictToScenes = () => setScenes((list) => list.map((x) => {
     if (!x.reading || x.readingStale) return x;
     const r2 = applyReadingDict(x.reading, x.narration);
@@ -1337,7 +1347,7 @@ export default function ExplainerStudio() {
     catch (e) { if (e?.name === "AbortError") throw e; terms.forEach((t) => acronymAskedRef.current.delete(t)); return []; }
     // AIが答えなかった略称は、1文字ずつの読みで登録する（次回以降、同じ略称を何度も調べないように）
     for (const t of terms) if (!found.some((f) => f.term === t)) { const sp = spelledVariants(t)[0]; if (sp) found.push({ term: t, reading: sp }); }
-    for (const f of found) upsertReading({ word: f.term, reading: f.reading, wrong: spelledVariants(f.term).filter((w) => w !== f.reading), user: true, auto: true });
+    for (const f of found) upsertReading({ word: f.term, reading: f.reading, wrong: spelledVariants(f.term).filter((w) => w !== f.reading && !f.reading.includes(w)), user: true, auto: true });
     if (found.length) {
       await saveReadingDict(getTtsBaseUrl);
       setAcronymNote(`略称の読み方を調べて辞書に登録しました：${found.map((f) => `${f.term}＝${f.reading}`).join("、")}`);

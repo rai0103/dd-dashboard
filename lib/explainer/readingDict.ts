@@ -44,7 +44,9 @@ const kanaOnly = (s: string) => /^[ぁ-ゟー]+$/.test(s);
 function cleanEntry(e: any): ReadingEntry | null {
   const word = String(e?.word ?? '').trim().slice(0, 20);
   const reading = String(e?.reading ?? '').trim().slice(0, 30);
-  const wrong = (Array.isArray(e?.wrong) ? e.wrong : []).map((w: any) => String(w ?? '').trim().slice(0, 30)).filter((w: string) => w && kanaOnly(w) && w !== reading).slice(0, 30);
+  const wrong = (Array.isArray(e?.wrong) ? e.wrong : []).map((w: any) => String(w ?? '').trim().slice(0, 30)).filter((w: string) => w && kanaOnly(w) && w !== reading && !reading.includes(w)).slice(0, 30);
+  // 正しい読みの一部になっている「間違った読み」（GPT＝じーぴーてぃー に対する じーぴーてぃ 等）は使わない。
+  // 置き換えるたびに正しい読みの中の同じ文字も置き換わり、「じーぴーてぃーーーー」のように「ー」が増えていくため
   if (!reading || !kanaOnly(reading)) return null;
   const ctx = (Array.isArray(e?.ctx) ? e.ctx : []).map((c: any) => ({ from: String(c?.from ?? '').trim().slice(0, 40), to: String(c?.to ?? '').trim().slice(0, 40) }))
     .filter((c: { from: string; to: string }) => c.from && c.to && c.from !== c.to && kanaOnly(c.from) && kanaOnly(c.to)).slice(0, 10);
@@ -164,16 +166,17 @@ export function applyReadingDict(reading: string, narration: string): string {
   if (!r) return r;
   const dict = getReadingDict().slice().sort((a, b) => (b.word.length - a.word.length));
   for (const e of dict) {
-    const wrongs = e.wrong.slice().sort((a, b) => b.length - a.length);
+    const wrongs = e.wrong.filter((w) => w && !e.reading.includes(w)).sort((a, b) => b.length - a.length);
     if (!wrongs.length) continue;
     if (!e.word) {
-      for (const w of wrongs) r = r.split(w).join(e.reading);
+      for (const w of wrongs) r = replaceOutside(r, w, e.reading);
       continue;
     }
     const pos = standalonePositions(narr, e.word);
     if (!pos.length) continue;
     // ナレーションにある、この語を含む長い語の正しい読みの部分は守る
-    const guard: { at: number; len: number }[] = [];
+    // 正しい読みがすでにある部分（この語の読み）も守る
+    const guard: { at: number; len: number }[] = allIndexes(r, e.reading).map((at) => ({ at, len: e.reading.length }));
     for (const o of dict) {
       if (o === e || o.word.length <= e.word.length || !o.word.includes(e.word) || !narr.includes(o.word)) continue;
       for (const at of allIndexes(r, o.reading)) guard.push({ at, len: o.reading.length });
@@ -190,14 +193,24 @@ export function applyReadingDict(reading: string, narration: string): string {
     if (!cands.length) continue;
     const used = new Set<number>();
     const picks: { at: number; len: number }[] = [];
+    // すでに正しい読みになっている所も候補に入れ、ナレーションのその語にいちばん近いのが正しい読みなら、そこは直さない
+    // （同じ直しを2回当てはめたときに、別の所（国連の「こく」など）まで直してしまわないように）
+    const okOcc = allIndexes(r, e.reading);
+    const usedOk = new Set<number>();
     for (const p of pos) {
       const rel = p / Math.max(1, narr.length);
-      let best = -1, bestD = Infinity;
+      let best = -1, bestD = Infinity, bestOk = -1, bestOkD = Infinity;
       cands.forEach((c, i) => {
         if (used.has(i)) return;
         const d = Math.abs(c.at / Math.max(1, r.length) - rel);
         if (d < bestD) { bestD = d; best = i; }
       });
+      okOcc.forEach((at, i) => {
+        if (usedOk.has(i)) return;
+        const d = Math.abs(at / Math.max(1, r.length) - rel);
+        if (d < bestOkD) { bestOkD = d; bestOk = i; }
+      });
+      if (bestOk >= 0 && bestOkD <= bestD) { usedOk.add(bestOk); continue; }
       if (best >= 0 && bestD <= 0.35) { used.add(best); picks.push(cands[best]); }
     }
     picks.sort((a, b) => b.at - a.at).forEach((c) => { r = r.slice(0, c.at) + e.reading + r.slice(c.at + c.len); });
@@ -206,9 +219,25 @@ export function applyReadingDict(reading: string, narration: string): string {
   for (const e of dict) {
     if (!e.ctx?.length || (e.word && !narr.includes(e.word))) continue;
     // 2文字以下の短い「直す前」（例：せん→いっせん）は、文中のほかの語（にせん・せんきょ 等）まで変えてしまうので当てはめない
-    for (const c of e.ctx.slice().sort((a, b) => b.from.length - a.from.length)) { if (c.from.length >= 3) r = r.split(c.from).join(c.to); }
+    for (const c of e.ctx.slice().sort((a, b) => b.from.length - a.from.length)) { if (c.from.length >= 3) r = replaceOutside(r, c.from, c.to); }
   }
-  return r;
+  return collapseLongVowels(r);
+}
+
+/** 長音「ー」が続く（「てぃーーーー」）のを1つにする（読み上げ文で「ー」が2つ以上続くことはない） */
+export const collapseLongVowels = (s: string): string => String(s || '').replace(/ー{2,}/g, 'ー');
+
+/** from を to に置き換える。ただし、すでに to になっている部分の中にある from は置き換えない（同じ置き換えを何度しても増えない） */
+function replaceOutside(r: string, from: string, to: string): string {
+  if (!from || !r.includes(from)) return r;
+  const keep = to.includes(from) ? allIndexes(r, to).map((at) => [at, at + to.length]) : [];
+  let out = '', p = 0;
+  for (const at of allIndexes(r, from)) {
+    if (at < p) continue;
+    if (keep.some(([a, b]) => at >= a && at + from.length <= b)) continue;
+    out += r.slice(p, at) + to; p = at + from.length;
+  }
+  return out + r.slice(p);
 }
 
 /**
