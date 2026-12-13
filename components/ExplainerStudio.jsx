@@ -2783,6 +2783,7 @@ export default function ExplainerStudio() {
   // 予約テーマ（なければ前日の話題のニュース）で、リサーチ→台本→画像まで作り、drafts/pending に保存する。
   // 動画の書き出し・アップロードはしない（画像の確認から先は、ユーザーが普段の画面で行う）。
   const latestRef = useRef({});
+  const autoDraftPage = useMemo(() => { try { const qs = new URLSearchParams(window.location.search); return qs.get("autodraft") === "1" && !!qs.get("run"); } catch (e) { return false; } }, []);
   latestRef.current = { handleGenerate, runResearch, project, refs, genProgress, imgAutoEnabled, imgShare, imgAiShare, bgShare, topic };
   useEffect(() => {
     const qs = new URLSearchParams(window.location.search);
@@ -2929,14 +2930,27 @@ export default function ExplainerStudio() {
           try {
             setProject(null); setRefs([]); setExtraInstruction(q.note || ""); setMode(q.mode === "keyword" ? "keyword" : "news"); setTopic(q.theme);
             await sleep(800);
+            // 作成中に画面が操作されて（ドラフトを「開く」等）テーマ・参考情報・台本が別のものに入れ替わっても、
+            // このテーマのまま作るように戻す（12/13：NY地下鉄の予約が、途中で開かれたサントリーのドラフトの内容で作られた）
+            const themeT0 = status.themeStartedAt - 1000;
+            const isMyRef = (r) => Number(String(r?.id || "").split("-")[1]) >= themeT0;
+            const keepTheme = async () => {
+              const cur = latestRef.current;
+              if (cur.topic === q.theme && !cur.project && !(cur.refs || []).some((r) => !isMyRef(r))) return;
+              setProject(null); setTopic(q.theme); setMode(q.mode === "keyword" ? "keyword" : "news"); setExtraInstruction(q.note || "");
+              setRefs((rs) => rs.filter(isMyRef));
+              await sleep(800);
+            };
             // 参考情報をWebで集めて、URLの読み込みが終わるのを待つ（最大90秒）
             await report("参考情報をWebで集めています");
+            await keepTheme();
             await withTimeout(latestRef.current.runResearch(), 8, "参考情報の収集", () => researchAbortRef.current?.abort());
             await sleep(800); // 見つかったURLが一覧に入るのを待つ
             await report("参考URLを読み込んでいます");
             for (let i = 0; i < 90 && latestRef.current.refs.some((r) => r.kind === "url" && r.status === "pending"); i++) await sleep(1000);
             setRefs((rs) => rs.filter((r) => !(r.kind === "url" && r.status !== "ok" && r.status !== "done" && !r.text)));
             await sleep(500);
+            await keepTheme();
             lastGenErrorRef.current = null;
             await report("台本を作っています");
             for (let attempt = 1; ; attempt++) {
@@ -2946,6 +2960,7 @@ export default function ExplainerStudio() {
                 // 中止した作成が片付くのを待ってから（最大30秒）、同じテーマを最初から作り直す
                 await Promise.race([e.pending.catch(() => {}), sleep(30000)]);
                 await sleep(1000);
+                await keepTheme();
                 lastGenErrorRef.current = null;
                 status.attempt = attempt + 1;
                 await report(`応答が止まったため、作り直します（${lastStep.replace(/^応答が止まったため.*$/, "") || "台本"}）`);
@@ -2955,6 +2970,8 @@ export default function ExplainerStudio() {
             if (lastGenErrorRef.current) throw new Error(lastGenErrorRef.current);
             const p = latestRef.current.project;
             if (!p) throw new Error("台本を作れませんでした");
+            // 別のテーマの台本で保存しない（作成中に画面が操作されたとき）
+            if (String(p.topic || "").trim() !== String(q.theme).trim()) throw new Error(`作成中に画面が操作され、別のテーマ（${String(p.topic || "").slice(0, 40)}）の台本になったため保存しませんでした（自動ドラフトの画面は操作しないでください）`);
             await report("ドラフトを保存しています");
             const draftId = await exportDraft(p, { theme: q.theme, mode: q.mode, source: q.source === "sequel" ? "reserved" : q.source }, latestRef.current.refs);
             // 作ったテーマを記録する（テーマ・動画タイトル・作成日・第何弾か）。続編は最初のテーマのまま記録し、続編の印を外す
@@ -3092,6 +3109,15 @@ export default function ExplainerStudio() {
   // ======================= 画面 =======================
   return (
     <div className="min-h-screen" style={{ background: C.bg, color: C.text, fontFamily: "'Zen Kaku Gothic New',sans-serif" }}>
+      {autoDraftPage && (
+        // 自動ドラフト（scripts/auto-draft.mjs が開く画面）は、作成中に触ると別の台本に入れ替わるため、操作できないようにする
+        <div onClickCapture={(e) => { e.preventDefault(); e.stopPropagation(); }} onKeyDownCapture={(e) => { e.preventDefault(); e.stopPropagation(); }} tabIndex={-1}
+          style={{ position: "fixed", inset: 0, zIndex: 9999, background: "rgba(0,0,0,0.35)", cursor: "not-allowed", display: "flex", alignItems: "flex-start", justifyContent: "center", paddingTop: 12 }}>
+          <div className="text-sm px-4 py-2 rounded" style={{ background: C.panel, color: C.text, border: `1px solid ${C.teal}`, maxWidth: 640, lineHeight: 1.6 }}>
+            自動ドラフトの作成中です（この画面はアプリが自動で操作しています）。触らずにお待ちください。終わると自動で閉じます。<br />台本を見たり編集したりするときは、いつもの画面の「自動ドラフト」から開いてください。
+          </div>
+        </div>
+      )}
       <div className="max-w-[1240px] mx-auto px-4 py-4 flex flex-col gap-4">
         <header className="flex items-center gap-3 flex-wrap">
           <a href={`${process.env.NEXT_PUBLIC_BASE_PATH || ""}/`} target="_blank" rel="noopener noreferrer" title="別タブで開きます" className="text-[11px] flex items-center gap-1" style={{ color: C.textMuted }}><ArrowLeft size={12} /> ダッシュボード</a>
