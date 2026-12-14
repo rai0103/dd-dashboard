@@ -2119,6 +2119,8 @@ export default function ExplainerStudio() {
         } catch (e) {
           if (e?.code === "TTS_TIMEOUT") { fatal = e; return; }
           if (strict && isAivisVoice(voice)) { fatal = Object.assign(new Error(`AivisSpeechの声（${voiceLabel(voice)}）でナレーションを作れませんでした。AivisSpeechが起動しているか確認してください。`), { code: "VOICE_UNAVAILABLE" }); return; }
+          // Googleの声が作れなかった場面は、書き出しを止める（ほかの声で代わりに作った音声は使わない）
+          if (strict && e?.code === "VOICE_UNAVAILABLE") { fatal = Object.assign(new Error(`場面${i + 1}：${e.message}。少し待ってから、もう一度書き出してください。`), { code: "VOICE_UNAVAILABLE" }); return; }
           console.error("TTS error:", e); failed = true;
         }
         done++; onStep?.(done, list.length);

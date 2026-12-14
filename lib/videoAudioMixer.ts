@@ -13,6 +13,15 @@ export function setTtsBaseUrl(url: string): void { TTS_BASE_URL = url.replace(/\
 export function getTtsBaseUrl(): string { return TTS_BASE_URL; }
 function ttsUrl(path: string): string { return `${TTS_BASE_URL}${path}`; }
 
+/** WAVの標本化周波数が、Windows（Microsoft）の音声合成のもの（22050Hz・16000Hz）か。Googleの声は24000Hzで返る */
+function isWindowsVoiceWav(wav: ArrayBuffer): boolean {
+  if (wav.byteLength < 28) return false;
+  const v = new DataView(wav);
+  if (v.getUint32(0, false) !== 0x52494646) return false; // "RIFF"
+  const sr = v.getUint32(24, true);
+  return sr === 22050 || sr === 16000;
+}
+
 export class AudioMixer {
   private ctx: AudioContext | null = null;
   private bgmSource: AudioBufferSourceNode | null = null;
@@ -114,14 +123,37 @@ export class AudioMixer {
       const wav = await synthesizeAivis(text, speakerId, rate / pitch);
       buf = await ctx.decodeAudioData(wav);
     } else {
-      const res = await fetch(ttsUrl('/api/tts'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        // 高さを変える分、合成時の速さを逆に補正する（最終的な話速は rate のまま）
-        body: JSON.stringify({ text, rate: rate / pitch, voice }),
-      });
-      if (!res.ok) throw new Error(await res.text());
-      buf = await ctx.decodeAudioData(await res.arrayBuffer());
+      // Googleの声は、Googleの合成が一時的に失敗すると、読み上げサーバーが黙ってWindows（Microsoft）の既定の声で
+      // 代わりに作って返す。そのままだと、その場面だけ声が変わる（12/14：章の扉の場面だけMicrosoftの声になった）。
+      // 返ってきた音声がWindowsの声（WAVの標本化周波数 22050Hz・16000Hz。Googleは24000Hz）なら、少し待って作り直し、
+      // それでもだめならエラーにする（ほかの声の音声を使わない・覚えない）
+      const google = voice.startsWith('google:');
+      let wav: ArrayBuffer | null = null;
+      for (let attempt = 0; ; attempt++) {
+        let err = '';
+        try {
+          const res = await fetch(ttsUrl('/api/tts'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            // 高さを変える分、合成時の速さを逆に補正する（最終的な話速は rate のまま）
+            body: JSON.stringify({ text, rate: rate / pitch, voice }),
+          });
+          if (!res.ok) err = await res.text();
+          else {
+            const got = await res.arrayBuffer();
+            if (google && isWindowsVoiceWav(got)) err = 'Googleの音声合成が一時的に失敗しました';
+            else wav = got;
+          }
+        } catch (e) {
+          err = e instanceof Error ? e.message : String(e);
+        }
+        if (wav) break;
+        if (!google || attempt >= 3) {
+          throw Object.assign(new Error(google ? `Googleの声（${voice.replace(/^google:/, '')}）でナレーションを作れませんでした：${err}` : err), google ? { code: 'VOICE_UNAVAILABLE' } : {});
+        }
+        await new Promise((r) => setTimeout(r, 800 * (attempt + 1) ** 2));
+      }
+      buf = await ctx.decodeAudioData(wav);
     }
     if (Math.abs(pitch - 1) > 0.001) buf = await this.resample(buf, pitch);
     this.narrationCache.set(key, buf);
@@ -141,7 +173,11 @@ export class AudioMixer {
     }
     try {
       return { buffer: await this.fetchNarrationBuffer(text, rate, voice, pitch), usedFallback: false };
-    } catch (e) {
+    } catch (e0) {
+      // 一時的な失敗で、その場面だけほかの声にならないように、少し待って1回作り直す
+      await new Promise((r) => setTimeout(r, 1500));
+      try { return { buffer: await this.fetchNarrationBuffer(text, rate, voice, pitch), usedFallback: false }; } catch { /* 下で切り替える */ }
+      const e = e0;
       console.warn('AivisSpeechに接続できないため、既存の声に切り替えます:', e);
       return { buffer: await this.fetchNarrationBuffer(text, rate, fallbackVoice, pitch), usedFallback: true };
     }
