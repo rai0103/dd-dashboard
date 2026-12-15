@@ -4804,7 +4804,7 @@ function BrokerScreenshotImport({ holdings, virtualAggregateLabels, onRegister, 
   );
 }
 
-function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, nkxSeries = [], onImportNkx = null, rawSeries, onReplace, onAppend, onReset, source, holdings, onUpdateHoldings, onResetAndImportHoldings, onResetHoldings, holdingsSource, overrides, categoryDefaultRanks, onCategoryDefaultRankChange, vooQqqSeries, onAppendVooQqq, onImportVooQqq, onApplyApiGold, onApplyApiSoxl, onResetVooQqqField, virtualAggregateLabels, onRegisterBrokerHoldings, brokerSummaries, investmentAuto = null }) {
+function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, soxlSynthetic = null, nkxSeries = [], onImportNkx = null, rawSeries, onReplace, onAppend, onReset, source, holdings, onUpdateHoldings, onResetAndImportHoldings, onResetHoldings, holdingsSource, overrides, categoryDefaultRanks, onCategoryDefaultRankChange, vooQqqSeries, onAppendVooQqq, onImportVooQqq, onApplyApiGold, onApplyApiSoxl, onResetVooQqqField, virtualAggregateLabels, onRegisterBrokerHoldings, brokerSummaries, investmentAuto = null }) {
   const [dataset, setDataset] = useState("voo"); // "voo" | "holdings" | "broker" | "investment"
   const [instrument, setInstrument] = useState("sp500"); // "sp500" | "voo" | "qqq" | "gold"（voo/qqq/goldのCSV/手動入力/削除の対象切り替え）
   const [tab, setTab] = useState("csv");
@@ -4927,8 +4927,10 @@ function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, nkxSer
   // GOLDはvooQqqSeries（実際に取得できた日のみ値が入る。上場前換算の対象外）から出力する。
   // RSI（14日・ワイルダー方式。評価額/DDチャートのRSIと同じ計算）は、各銘柄の終値の並びから計算して末尾の列に出す
   // （既存の列の位置は変えない。取り込み時は列名で読むため、RSI列は無視される）。
+  // SOXLは末尾に「SOXL,SOXL備考,SOXL_RSI14」を出す。SOXL上場（2010/3/11）より前は、SOXXの日次騰落率×3＋補正値で
+  // 合成した値（lib/soxlPreListingData.ts、2005/2/25〜）を実際の終値に接続したもの（lib/soxlSynthetic.ts）で、備考に注釈を付ける。
   const handleExportCSV = () => {
-    const header = "Date,VOO,QQQ,GOLD,VOO備考,QQQ備考,VOO_RSI14,QQQ_RSI14,GOLD_RSI14,NKX,NKX_RSI14";
+    const header = "Date,VOO,QQQ,GOLD,VOO備考,QQQ備考,VOO_RSI14,QQQ_RSI14,GOLD_RSI14,NKX,NKX_RSI14,SOXL,SOXL備考,SOXL_RSI14";
     const vooRows = synthetic ? synthetic.series : [];
     const qqqRows = qqqSynthetic ? qqqSynthetic.series : [];
     const vooByDate = new Map(vooRows.map((p) => [p.date.toISOString().slice(0, 10), p.price]));
@@ -4936,13 +4938,15 @@ function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, nkxSer
     const goldByDate = new Map(vooQqqSeries.filter((p) => p.gold != null).map((p) => [p.date.toISOString().slice(0, 10), p.gold]));
     // 日経平均（円・1949/5/16〜）。東京市場の営業日は米国と異なるため、日経だけの行もある（その行のVOO等は空欄）
     const nkxByDate = new Map(nkxSeries.map((p) => [p.date.toISOString().slice(0, 10), p.price]));
-    const allDates = new Set([...vooByDate.keys(), ...qqqByDate.keys(), ...goldByDate.keys(), ...nkxByDate.keys()]);
+    const soxlByDate = new Map((soxlSynthetic ? soxlSynthetic.series : []).map((p) => [p.date.toISOString().slice(0, 10), p.price]));
+    const allDates = new Set([...vooByDate.keys(), ...qqqByDate.keys(), ...goldByDate.keys(), ...nkxByDate.keys(), ...soxlByDate.keys()]);
     const rsiByDate = (byDate) => {
       const ds = [...byDate.keys()].sort();
       const r = computeRsi(ds.map((k) => Number(byDate.get(k))), 14);
       return new Map(ds.map((k, i) => [k, r[i]]));
     };
-    const vooRsi = rsiByDate(vooByDate), qqqRsi = rsiByDate(qqqByDate), goldRsi = rsiByDate(goldByDate), nkxRsi = rsiByDate(nkxByDate);
+    const vooRsi = rsiByDate(vooByDate), qqqRsi = rsiByDate(qqqByDate), goldRsi = rsiByDate(goldByDate), nkxRsi = rsiByDate(nkxByDate), soxlRsi = rsiByDate(soxlByDate);
+    const soxlJunction = soxlSynthetic?.junctionDate || null; // この日より前＝SOXXから合成した値
     const rsiCell = (m, k) => { const v = m.get(k); return v != null ? v.toFixed(1) : ""; };
     const vooJunction = synthetic?.junctionDate || null; // この日より前＝SP500指数を補正した値
     const qqqJunction = qqqSynthetic?.junctionDate || null; // この日より前＝Nasdaq-100指数を補正した値
@@ -4962,6 +4966,9 @@ function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, nkxSer
         rsiCell(goldRsi, dateStr),
         nkxByDate.has(dateStr) ? nkxByDate.get(dateStr).toFixed(2) : "",
         rsiCell(nkxRsi, dateStr),
+        soxlByDate.has(dateStr) ? soxlByDate.get(dateStr).toFixed(4) : "",
+        soxlByDate.has(dateStr) && soxlJunction && dateStr < soxlJunction ? "SOXXから合成" : "",
+        rsiCell(soxlRsi, dateStr),
       ].join(",");
     });
     const csv = [header, ...rows].join("\n");
@@ -10143,7 +10150,7 @@ export default function DDDashboard() {
       {modal?.type === "rank" && <FullScreenModal title={`${modal.rank}ランクの保有銘柄`} onClose={() => setModal(null)}><RankHoldingsContent rank={modal.rank} holdings={holdings} onEditHolding={handleHoldingFieldEdit} onDeleteHolding={handleDeleteHolding} /></FullScreenModal>}
       {modal?.type === "crash" && <FullScreenModal title={`${crashDisplayName(modal.crash)}（${modal.crash.start} 〜）と現状の比較`} onClose={() => setModal(null)}><CrashModalContent crash={crashPool.find((c) => c.id === modal.crash.id) ?? modal.crash} daysSinceATH={d.daysSinceATH} currentDD={d.currentDD} currentEpisodeCurve={d.currentEpisodeCurve} qqqFull={dQqq?.FULL ?? null} goldFull={goldSeries} allCrashes={historicalCrashes} onJump={(c) => setModal({ type: "crash", crash: c })} /></FullScreenModal>}
       {modal?.type === "ddChart" && <FullScreenModal title={chartSourceTitle(chartSource)} onClose={() => setModal(null)}><DDChartModalContent initialTab={chartTab} chartData={chartData} rangeDays={rangeDays} d={d} hidden={hidden} toggle={toggle} period={period} setPeriod={setPeriod} periodStats={periodStats} historicalCrashes={historicalCrashes} selectedCrash={selectedCrash} onSelectCrash={handleSelectCrash} comparisonData={comparisonData} hiddenCrash={hiddenCrash} toggleCrash={toggleCrash} crashLegendItems={crashLegendItems} dQqq={dQqq} qqqChartData={qqqChartData} qqqRangeDays={qqqRangeDays} qqqPeriodStats={qqqPeriodStats} goldView={goldView} sourceViews={sourceViews} chartSources={chartSources} onToggleChartSource={toggleChartSource} yearCompare={yearCompare} setYearCompare={setYearCompare} /></FullScreenModal>}
-      {modal?.type === "dataInput" && <DataInputModal onClose={() => setModal(null)} synthetic={sp500Synthetic} qqqSynthetic={qqqSynthetic} nkxSeries={nkxSeries} onImportNkx={(rows) => handleApplyNkx(rows)} rawSeries={rawSeries} onReplace={handleReplace} onAppend={handleAppend} onReset={handleReset} source={dataSource} holdings={holdings} onUpdateHoldings={handleUpdateHoldings} onResetAndImportHoldings={handleResetAndImportHoldings} onResetHoldings={handleResetHoldings} holdingsSource={holdingsSource} overrides={overrides} categoryDefaultRanks={categoryDefaultRanks} onCategoryDefaultRankChange={handleCategoryDefaultRankChange} vooQqqSeries={vooQqqSeries} onAppendVooQqq={handleAppendVooQqq} onImportVooQqq={handleImportVooQqq} onApplyApiGold={handleApplyApiGold} onApplyApiSoxl={handleApplyApiSoxl} onResetVooQqqField={handleResetVooQqqField} virtualAggregateLabels={virtualAggregateLabels} onRegisterBrokerHoldings={handleRegisterBrokerHoldings} brokerSummaries={brokerSummaries}
+      {modal?.type === "dataInput" && <DataInputModal onClose={() => setModal(null)} synthetic={sp500Synthetic} qqqSynthetic={qqqSynthetic} soxlSynthetic={soxlSynthetic} nkxSeries={nkxSeries} onImportNkx={(rows) => handleApplyNkx(rows)} rawSeries={rawSeries} onReplace={handleReplace} onAppend={handleAppend} onReset={handleReset} source={dataSource} holdings={holdings} onUpdateHoldings={handleUpdateHoldings} onResetAndImportHoldings={handleResetAndImportHoldings} onResetHoldings={handleResetHoldings} holdingsSource={holdingsSource} overrides={overrides} categoryDefaultRanks={categoryDefaultRanks} onCategoryDefaultRankChange={handleCategoryDefaultRankChange} vooQqqSeries={vooQqqSeries} onAppendVooQqq={handleAppendVooQqq} onImportVooQqq={handleImportVooQqq} onApplyApiGold={handleApplyApiGold} onApplyApiSoxl={handleApplyApiSoxl} onResetVooQqqField={handleResetVooQqqField} virtualAggregateLabels={virtualAggregateLabels} onRegisterBrokerHoldings={handleRegisterBrokerHoldings} brokerSummaries={brokerSummaries}
         investmentAuto={{ baseMeta: investmentBaseMeta, inputs: monthInputs, data: investmentPerformance, message: investmentAutoMsg, onSaveManual: (month, values) => recordInvestmentInput(null, values, "manual", month), onRemoveMonth: removeInvestmentMonth, onExport: exportInvestmentExcel, onRebuild: () => rebuildInvestment().then((r) => setInvestmentAutoMsg(r ? "作り直しました。" : "ひな形のExcelがありません。")).catch((e) => setInvestmentAutoMsg(`作り直せませんでした：${e?.message || e}`)) }} />}
       {modal?.type === "checkpointSettings" && <FullScreenModal title="チェックポイント設定" onClose={() => setModal(null)}><CheckpointSettingsContent checkpoints={checkpoints} onCheckpointChange={handleCheckpointChange} holdings={holdings} /></FullScreenModal>}
       {modal?.type === "analogFinder" && <FullScreenModal title="類似局面サーチ（過去の似た値動きとその後）" onClose={() => setModal(null)}><AnalogFinderPanel result={analogResult} instrumentLabel="S&P500" /></FullScreenModal>}
