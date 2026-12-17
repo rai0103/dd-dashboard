@@ -6,7 +6,7 @@
 //    そのまま共有する（同じサイト内のページなので、長尺動画作成で登録したものがここでも選べる）。
 // 違い：台本は「テーマ＋参考情報（テキスト・URL・PDF）」からAIが作る。図解はすべて自作の図形・アイコンで描く（著作権・肖像権への配慮）。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fixHaForTts } from "@/lib/explainer/kanaFix";
+import { fixHaForTts, katakanaDictWords } from "@/lib/explainer/kanaFix";
 import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, readingEditContext, BUILTIN_READINGS, getReadingDict, collapseLongVowels } from "@/lib/explainer/readingDict";
 import { findAcronyms, spelledVariants, lookupAcronymReadings } from "@/lib/explainer/acronyms";
 import { exportFolderName } from "@/lib/explainer/videoShortName";
@@ -112,7 +112,13 @@ const sliderInitValue = (key, fallback) => { const l = loadSliderLocks(); return
 const NARR_CONCURRENCY = 3;
 // 音声合成に渡す文。読み上げ文（ひらがな）の長いまとまりには、助詞のあとなどに「、」を足して息継ぎを増やす
 // （lib/explainer/readingPause.ts。字幕・ナレーション・画面の読み上げ文の欄は変えない）
-const ttsText = (sc) => addTtsPausesWithDates(sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(sc.reading, sc.narration), sc.narration)), sc.narration), sc.narration);
+// 読み上げ文の空白（手で直したときに入ったもの）は、音声合成が語の切れ目を取り違えるもとになるので除く。
+// 読み方辞書の語の「は」（波及＝はきゅう 等）は「ハ」にして、助詞の「わ」と読まれないようにする
+const ttsReading = (sc) => String(sc.reading || "").replace(/[\s\u3000]+/g, "");
+const ttsText = (sc) => addTtsPausesWithDates(sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(ttsReading(sc), sc.narration), sc.narration, getReadingDict())), sc.narration), sc.narration);
+// 声ごとの読み上げ文：Googleの声（Chirp3 等）は、ひらがなだけの文で語の切れ目を取り違えて別の音で読むことがあるため、
+// 読み方辞書に登録した語の読みをカタカナにして渡す（12/18：「ていあん」が「えんいん」のように読まれた）
+const ttsTextFor = (sc, voice) => (String(voice || "").startsWith("google:") ? katakanaDictWords(ttsText(sc), sc.narration || "", getReadingDict()) : ttsText(sc));
 // テキスト欄の高さを中身に合わせる（スクロールバーを出さずに全文を表示する）
 /** 画像ファイルを、長い辺が maxSide 以下のJPEG（base64）にする（AIに参考画像として渡すため。大きすぎる画像は送らない） */
 async function imageFileToBase64Jpeg(file, maxSide = 1536) {
@@ -2110,7 +2116,7 @@ export default function ExplainerStudio() {
         if (isStale?.()) return;
         const i = next++;
         try {
-          const job = mixer().fetchNarrationBufferSmart(ttsText(list[i]), rate0, voice, pitch, fb);
+          const job = mixer().fetchNarrationBufferSmart(ttsTextFor(list[i], voice), rate0, voice, pitch, fb);
           const { buffer, usedFallback } = timeoutSec
             ? await Promise.race([job, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(`場面${i + 1}のナレーション音声が${timeoutSec}秒たってもできません。AivisSpeech（使っている場合）と、dd-dashboard serverの画面にエラーが出ていないか確認してください。`), { code: "TTS_TIMEOUT" })), timeoutSec * 1000))])
             : await job;
@@ -2157,13 +2163,13 @@ export default function ExplainerStudio() {
     if (new URLSearchParams(window.location.search).get("autodraft") === "1") return; // 夜間の自動ドラフトでは作らない（音声はドラフトに残らないため）
     const token = ++warmTokenRef.current;
     const list = scenes;
-    const missing = list.filter((sc) => !mixer().hasNarration(ttsText(sc), rate, voiceIndex, pitch)).length;
+    const missing = list.filter((sc) => !mixer().hasNarration(ttsTextFor(sc, voiceIndex), rate, voiceIndex, pitch)).length;
     const t = setTimeout(async () => {
       if (warmTokenRef.current !== token) return;
       if (missing) setNarrWarm({ done: list.length - missing, total: list.length });
       let r;
       try {
-        r = await synthNarrations(list, { isStale: () => warmTokenRef.current !== token, onStep: () => { if (warmTokenRef.current === token) setNarrWarm({ done: list.filter((sc) => mixer().hasNarration(ttsText(sc), rate, voiceIndex, pitch)).length, total: list.length }); } });
+        r = await synthNarrations(list, { isStale: () => warmTokenRef.current !== token, onStep: () => { if (warmTokenRef.current === token) setNarrWarm({ done: list.filter((sc) => mixer().hasNarration(ttsTextFor(sc, voiceIndex), rate, voiceIndex, pitch)).length, total: list.length }); } });
       } catch (e) { r = null; }
       if (warmTokenRef.current !== token) return;
       setNarrWarm(null);
@@ -3526,7 +3532,7 @@ export default function ExplainerStudio() {
                             <select value={sc.visual.kind} onChange={(e) => { const k = e.target.value; patchScene(sc.id, { visual: normalizeVisual({ ...sc.visual, kind: k }), minSec: minSecFor(k) }); }} className="ml-auto text-[10px] px-1 py-0.5 rounded" style={inputStyle} title="図解の種類">
                               {[...VISUAL_KINDS, "chapter", "sources"].map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
                             </select>
-                            <button onClick={() => speak(ttsText(sc))} className="text-[10px] flex items-center gap-0.5" style={{ color: C.teal, background: "none", border: "none", cursor: "pointer" }}><Play size={10} />試聴</button>
+                            <button onClick={() => speak(ttsTextFor(sc, voiceIndex))} className="text-[10px] flex items-center gap-0.5" style={{ color: C.teal, background: "none", border: "none", cursor: "pointer" }}><Play size={10} />試聴</button>
                             <button onClick={() => playFromScene(i)} title="この場面の最初から、最後の場面まで通しで再生" className="text-[10px] flex items-center gap-0.5" style={{ color: C.teal, background: "none", border: "none", cursor: "pointer" }}><Play size={10} />再生</button>
                             {(() => {
                               // プレビューの操作：再生中＝一時停止／準備中＝取りやめ／準備完了＝再生する／止めている場面（修正後など）＝そこから再開

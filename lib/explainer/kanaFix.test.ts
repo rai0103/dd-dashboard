@@ -1,7 +1,7 @@
 // 実行: node --test lib/explainer/kanaFix.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fixHaForTts } from "./kanaFix.ts";
+import { fixHaForTts, katakanaDictWords } from "./kanaFix.ts";
 
 test("fixHaForTts：漢字の読みの最後の「は」だけをカタカナにし、助詞の「は」はそのまま", () => {
   assert.equal(fixHaForTts("すいしんははこんごもせつめいをつづけます。", "推進派は今後も説明を続けます。"), "すいしんハはこんごもせつめいをつづけます。");
@@ -24,4 +24,21 @@ test("fixHaForTts：長い文・派のない文は変えない", () => {
   const r = "げんぱつとは、べつのあんぜんきじゅんで、かるいげんしかくどうしをがったいさせてぼうだいなねつをうむはんのうであるかくゆうごうをそだてる。じみんとうがりょうしょうしたほうあんは、なにをめざすのでしょうか。";
   assert.equal(fixHaForTts(r, n), r);
   assert.equal(fixHaForTts("すいしんはのぎいんは、さんせいです。", "推進派の議員は、賛成です。"), "すいしんハのぎいんは、さんせいです。");
+});
+
+test("fixHaForTts：読み方辞書の語の読みの先頭・途中の「は」を「ハ」に（波及は＝はきゅうは が わきゅうわ と読まれないように）", () => {
+  const dict = [{ word: "波及", reading: "はきゅう" }, { word: "推進派", reading: "すいしんは" }];
+  assert.equal(fixHaForTts("けいざいへのはきゅうは、おおきいです。", "経済への波及は、大きいです。", dict), "けいざいへのハきゅうは、おおきいです。");
+  assert.equal(fixHaForTts("はきゅうこうかはちいさい。", "波及効果は小さい。", dict), "ハきゅうこうかはちいさい。");
+  // 辞書が無ければ今までどおり／ナレーションに無い語は変えない
+  assert.equal(fixHaForTts("けいざいへのはきゅうは、おおきいです。", "経済への波及は、大きいです。"), "けいざいへのはきゅうは、おおきいです。");
+  assert.equal(fixHaForTts("はきゅうは", "別の文", dict), "はきゅうは");
+  // 語の最後の「は」は、今までの手直し（派は＝ハは）のまま
+  assert.equal(fixHaForTts("すいしんははこんごも", "推進派は今後も", dict), "すいしんハはこんごも");
+});
+
+test("katakanaDictWords：辞書の語の読みをカタカナにする（ナレーションにある語・3文字以上だけ）", () => {
+  const dict = [{ word: "提案", reading: "ていあん" }, { word: "国", reading: "くに" }, { word: "続報", reading: "ぞくほう" }];
+  assert.equal(katakanaDictWords("しんせつを、ていあんしていて、くにが", "新設を提案していて、国が", dict), "しんせつを、テイアンしていて、くにが");
+  assert.equal(katakanaDictWords("ていあんです", "別の文", dict), "ていあんです");
 });

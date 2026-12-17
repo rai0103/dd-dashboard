@@ -94,9 +94,14 @@ export function alignReading(narr: string, reading: string): { toks: Tok[]; span
   return { toks, spans };
 }
 
-/** 音声合成に渡す読み上げ文：漢字の読みの最後の「は」で、後ろに助詞・句読点が続くものをカタカナの「ハ」にする */
-export function fixHaForTts(reading: string, narration: string): string {
+/**
+ * 音声合成に渡す読み上げ文：漢字の読みの最後の「は」で、後ろに助詞・句読点が続くものをカタカナの「ハ」にする。
+ * dict（読み方辞書の項目）を渡すと、ナレーションにある語の読みの先頭・途中の「は」も「ハ」にする
+ * （12/18：「波及は」の「はきゅうは」が、先頭の「は」を助詞と取られて「わきゅうわ」と読まれた。辞書に 波及＝はきゅう を登録すると直る）。
+ */
+export function fixHaForTts(reading: string, narration: string, dict: { word: string; reading: string }[] = []): string {
   if (!reading || !reading.includes('は')) return reading;
+  reading = fixHaByDict(reading, narration, dict);
   const r = Array.from(reading);
   const al = narration ? alignReading(narration, reading) : null;
   if (al) {
@@ -112,4 +117,31 @@ export function fixHaForTts(reading: string, narration: string): string {
   }
   // 対応が取れないときは変えない（取り違えて別の「は」を変えるほうが害が大きいため）
   return reading;
+}
+
+/** 読み方辞書の語（波及＝はきゅう 等）で、ナレーションにある語の読みの先頭・途中の「は」を「ハ」にする（語の最後の「は」は上の手直しに任せる） */
+function fixHaByDict(reading: string, narration: string, dict: { word: string; reading: string }[]): string {
+  let out = reading;
+  for (const e of dict) {
+    if (!e?.word || !e.reading || !narration || !narration.includes(e.word)) continue;
+    const head = e.reading.slice(0, -1);
+    if (!head.includes('は') || !/^[ぁ-ゖー]+$/.test(e.reading)) continue;
+    out = out.split(e.reading).join(head.replace(/は/g, 'ハ') + e.reading.slice(-1));
+  }
+  return out;
+}
+
+const toKata = (s: string) => s.replace(/[ぁ-ゖ]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
+
+/**
+ * Googleの声（Chirp3 等）用：読み方辞書に登録した語の読みを、カタカナにして渡す。
+ * ひらがなだけの文では語の切れ目を取り違えて別の音で読むことがある（12/18：「ていあん」が「えんいん」のように聞こえた）。
+ * カタカナにすると1つの語として、書いてあるとおりに読む。ナレーションにその語があり、読みが3文字以上のものだけ。
+ */
+export function katakanaDictWords(text: string, narration: string, dict: { word: string; reading: string }[]): string {
+  let out = text;
+  const list = dict.filter((e) => e?.word && e.reading && Array.from(e.reading).length >= 3 && narration && narration.includes(e.word) && /^[ぁ-ゖー]+$/.test(e.reading))
+    .sort((x, y) => y.reading.length - x.reading.length); // 長い読みから（短い読みが長い読みの一部を先に変えないように）
+  for (const e of list) out = out.split(e.reading).join(toKata(e.reading));
+  return out;
 }
