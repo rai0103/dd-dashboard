@@ -68,12 +68,21 @@ export function resetPriceField(series: PriceRecord[], kind: PriceField): PriceR
     .filter((p) => p.voo != null || p.qqq != null || p.gold != null || p.soxl != null);
 }
 
-// 起動時にゴールドの履歴をAPIから取り直すかどうか。登録済みのgoldが無ければ全期間（start_date無し）、
-// 最終日から staleDays 日より空いていれば最終日以降を取得する（週末をまたぐだけなら取得しない）。null＝取得不要。
-export function goldHistoryFetchStart(series: PriceRecord[], today: Date, staleDays = 3): { startDate: string | null } | null {
-  let last: Date | null = null;
-  for (const p of series) if (p.gold != null && (!last || p.date > last)) last = p.date;
+// 起動時にゴールドの履歴をAPIから取り直す範囲。登録済みのgoldが無ければ全期間（startDate: null）。
+// それ以外は、登録済みの最終日の redoDays 日前から毎回取り直し、API登録分を確定した終値で上書きする
+// （起動時に取得した値は、その日の取引中の値のことがある。以前は最終日から3日以上空いたときだけ取得していたため、
+//   取引中の値がそのまま残り、Stooqの終値と食い違っていた。2026/12/18）。
+// full：API登録分を全部取り直す（以前に残った取引中の値の直し。最も古いAPI登録日から）。
+export function goldHistoryFetchStart(series: PriceRecord[], today: Date, opts: { redoDays?: number; full?: boolean } = {}): { startDate: string | null } {
+  const redoDays = opts.redoDays ?? 10;
+  let last: Date | null = null, firstApi: Date | null = null;
+  for (const p of series) {
+    if (p.gold == null) continue;
+    if (!last || p.date > last) last = p.date;
+    if (p.goldSrc === "api" && (!firstApi || p.date < firstApi)) firstApi = p.date;
+  }
   if (!last) return { startDate: null };
-  const gapDays = (today.getTime() - last.getTime()) / 86400000;
-  return gapDays > staleDays ? { startDate: dayKey(last) } : null;
+  if (opts.full && firstApi) return { startDate: dayKey(firstApi) };
+  const from = new Date(Math.min(last.getTime(), today.getTime()) - redoDays * 86400000);
+  return { startDate: dayKey(from) };
 }

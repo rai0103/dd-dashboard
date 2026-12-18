@@ -103,8 +103,18 @@ test("SOXLの初期化はAPI由来の印も消し、空になった日は除去�
   assert.deepEqual(resetPriceField(series, "soxl"), [{ date: d("2026-10-02"), voo: 707.5 }]);
 });
 
-test("履歴の再取得：未登録なら全期間、3日超空いたら最終日以降、週末をまたぐだけなら不要", () => {
+test("履歴の再取得：未登録なら全期間、登録済みなら最終日の10日前から毎回、fullなら最も古いAPI登録日から", () => {
   assert.deepEqual(goldHistoryFetchStart([{ date: d("2026-10-02"), voo: 1 }], d("2026-10-05")), { startDate: null });
-  assert.deepEqual(goldHistoryFetchStart([{ date: d("2026-09-25"), gold: 1 }], d("2026-10-05")), { startDate: "2026-09-25" });
-  assert.equal(goldHistoryFetchStart([{ date: d("2026-10-02"), gold: 1 }], d("2026-10-05")), null);
+  assert.deepEqual(goldHistoryFetchStart([{ date: d("2026-09-25"), gold: 1 }], d("2026-10-05")), { startDate: "2026-09-15" });
+  assert.deepEqual(goldHistoryFetchStart([{ date: d("2026-10-02"), gold: 1 }], d("2026-10-05")), { startDate: "2026-09-22" });
+  const s: PriceRecord[] = [{ date: d("2008-01-02"), gold: 856 }, { date: d("2009-01-01"), gold: 882, goldSrc: "api" }, { date: d("2026-12-16"), gold: 3703, goldSrc: "api" }];
+  assert.deepEqual(goldHistoryFetchStart(s, d("2026-12-18"), { full: true }), { startDate: "2009-01-01" });
+  assert.deepEqual(goldHistoryFetchStart(s, d("2026-12-18")), { startDate: "2026-12-06" });
+});
+
+test("取引中に取得した値（API登録）は、後の取得の確定した終値で上書きされる。CSVの値はそのまま", () => {
+  let s = applyApiGold(importUserPrices([], "gold", [{ date: d("2026-12-15"), price: 3696.93 }]), [{ date: d("2026-12-16"), price: 3703.78 }]).series;
+  s = applyApiGold(s, [{ date: d("2026-12-15"), price: 3705.83 }, { date: d("2026-12-16"), price: 3645.39 }]).series;
+  assert.equal(goldOf(s, "2026-12-15")?.gold, 3696.93);
+  assert.equal(goldOf(s, "2026-12-16")?.gold, 3645.39);
 });

@@ -9313,15 +9313,21 @@ export default function DDDashboard() {
           if (live && live.goldDate && typeof live.gold === "number") handleApplyApiGold([{ date: parseDateOnly(live.goldDate), price: live.gold }]);
         }
       } catch (e) { /* 自動取得失敗（稼働時間外など）— 保存済みデータのまま表示を続行 */ }
-      // ゴールドの過去分：未登録なら全期間（2008年〜）、最終日から日が空いていればその間だけAPIから取得する（毎回は取得しない）。
+      // ゴールドの過去分：未登録なら全期間（2008年〜）、登録済みなら最終日の10日前から毎回APIで取り直し、
+      // API登録分を確定した終値で上書きする（起動時の値はその日の取引中の値のことがあるため）。
+      // 初回だけは、以前に残った取引中の値を直すため、API登録分を全部取り直す（GOLD_REFETCH_KEY）。
       // CSV/直接入力で登録済みの日は上書きしない（handleApplyApiGold）。
       try {
-        const need = goldHistoryFetchStart(storedVooQqq, new Date());
-        if (need) {
-          const resGold = await fetch(`${GOLD_HISTORY_API_URL}${need.startDate ? `?start_date=${need.startDate}` : ""}`);
-          if (resGold.ok) {
-            const j = await resGold.json();
-            if (Array.isArray(j.values) && j.values.length) handleApplyApiGold(j.values.map((v) => ({ date: parseDateOnly(v.date), price: v.close })));
+        const GOLD_REFETCH_KEY = "gold-api-refetch-v1";
+        let full = false;
+        try { full = localStorage.getItem(GOLD_REFETCH_KEY) !== "done"; } catch (e) { /* 使えないときは直近だけ */ }
+        const need = goldHistoryFetchStart(storedVooQqq, new Date(), { full });
+        const resGold = await fetch(`${GOLD_HISTORY_API_URL}${need.startDate ? `?start_date=${need.startDate}` : ""}`);
+        if (resGold.ok) {
+          const j = await resGold.json();
+          if (Array.isArray(j.values) && j.values.length) {
+            handleApplyApiGold(j.values.map((v) => ({ date: parseDateOnly(v.date), price: v.close })));
+            try { localStorage.setItem(GOLD_REFETCH_KEY, "done"); } catch (e) { /* 無視 */ }
           }
         }
       } catch (e) { /* 取得失敗時は保存済みデータのまま（次回起動時に再試行） */ }
