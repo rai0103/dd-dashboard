@@ -7,6 +7,9 @@ const { execFile } = require('child_process');
 const ROOT = path.join(__dirname, '..', 'drafts');
 const PENDING = path.join(ROOT, 'pending');
 const IMPORTED = path.join(ROOT, 'imported');
+// 削除したドラフト（関心のないテーマ等）。すぐには消さず30日間ここに残し、それより古いものは削除のたびに片付ける
+const DELETED = path.join(ROOT, 'deleted');
+const DELETED_KEEP_DAYS = 30;
 const TASK_NAME = 'DDDashboard AutoDraft';
 const DEFAULT_SCHEDULE = { enabled: true, count: 3, time: '03:30', keywords: [] };
 
@@ -398,6 +401,23 @@ async function handleDrafts(req, res, pathname, deps) {
         await fs.rename(path.join(PENDING, safe(b.id)), path.join(IMPORTED, `${safe(b.id)}-${Date.now()}`));
         send(res, 200, { ok: true });
         return true;
+      // ドラフト（drafts/pending の id、または drafts/imported の dir）を削除する。drafts/deleted に移して30日間残す
+      case 'deleteDraft': {
+        const from = b.dir ? path.join(IMPORTED, safe(b.dir)) : path.join(PENDING, safe(b.id));
+        if (!b.dir && !b.id) { send(res, 400, { error: 'id がありません' }); return true; }
+        try { await fs.access(from); } catch { send(res, 404, { error: 'ドラフトが見つかりません（すでに削除・取り込み済みかもしれません）' }); return true; }
+        await fs.mkdir(DELETED, { recursive: true });
+        await fs.rename(from, path.join(DELETED, `${path.basename(from)}-deleted-${Date.now()}`));
+        // 30日より前に削除したものを片付ける
+        try {
+          for (const n of await fs.readdir(DELETED)) {
+            const t = Number((n.match(/-deleted-(\d{12,})$/) || [])[1]);
+            if (t && Date.now() - t > DELETED_KEEP_DAYS * 86400000) await fs.rm(path.join(DELETED, n), { recursive: true, force: true });
+          }
+        } catch { /* 片付けに失敗しても削除は成功扱い */ }
+        send(res, 200, { ok: true });
+        return true;
+      }
       // 別の台本（ドラフト）を開く前に、今開いている台本の控えを残す（あとで「もう一度開く」から戻せる）
       case 'backup': {
         await fs.mkdir(IMPORTED, { recursive: true });

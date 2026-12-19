@@ -29,6 +29,8 @@ export const startUrgentDrafts = (): Promise<{ started: boolean; running?: boole
 export const addDraftHistory = (entries: Omit<DraftHistory, 'id'>[]) => post({ action: 'history', entries });
 export const setHistorySequel = (id: string, sequel: boolean) => post({ action: 'historySequel', id, sequel });
 export const deleteHistory = (id: string) => post({ action: 'historyDelete', id });
+/** ドラフト（新しいドラフト＝id、最近開いた台本＝dir）を削除する。PCの drafts/deleted に移り、30日後に片付けられる */
+export const deleteDraft = (meta: Pick<DraftMeta, 'id' | 'dir'>) => post({ action: 'deleteDraft', ...(meta.dir ? { dir: meta.dir } : { id: meta.id }) });
 
 export { isSimilarTheme } from './autoDraftTheme';
 export { THEME_GENRES, pickGenres, genreLabel } from './autoDraftTheme';

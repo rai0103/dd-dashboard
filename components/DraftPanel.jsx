@@ -2,7 +2,7 @@
 // 自動ドラフト：定期の自動生成（朝・昼など。時刻・曜日・本数・ジャンル・予約テーマ）の設定と、できたドラフトの取り込み
 import { useEffect, useRef, useState } from "react";
 import { THEME_GENRES } from "@/lib/explainer/autoDraftTheme";
-import { getDraftState, importDraft, reopenImported, saveDraftSchedule, setHistorySequel, addDraftHistory, deleteHistory, startUrgentDrafts } from "@/lib/explainer/autoDraft";
+import { getDraftState, importDraft, reopenImported, saveDraftSchedule, setHistorySequel, addDraftHistory, deleteHistory, startUrgentDrafts, deleteDraft } from "@/lib/explainer/autoDraft";
 import { draftProgress, stepPhase, fmtElapsed } from "@/lib/explainer/draftProgress";
 import { canPickFolder, scanExportedVideos } from "@/lib/explainer/exportBundle";
 import { slotsOf, scheduleFromSlots, DAY_LABELS, daysLabel, normDays } from "@/lib/explainer/draftSlots";
@@ -217,6 +217,22 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
     }
   };
 
+  // 関心のないテーマのドラフトを削除する（PCの drafts/deleted に移り、30日後に片付けられる）。
+  // 作成の記録（履歴）は残すので、同じテーマが自動生成でもう一度選ばれることはない
+  const removeDraft = async (d) => {
+    if (!confirm(`「${d.title}」のドラフトを削除しますか？\n（PCの drafts/deleted フォルダに30日間残ります。同じテーマは自動生成で選ばれません）`)) return;
+    setBusy(true);
+    try {
+      await deleteDraft(d);
+      setMsg(`「${d.title}」のドラフトを削除しました。`);
+      load();
+    } catch (e) {
+      setMsg(/unknown action/.test(e.message) ? "削除するには、裏で動いているtts-serverを起動し直す必要があります。開いている黒い画面をすべて閉じてから、ショートカット（start-dd-dashboard）で起動し直してください。" : `削除できませんでした：${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // 続編の印を付け外しする（次の自動生成で、そのテーマの続編を新しい情報で作る）
   const toggleSequel = async (h, on) => {
     // 付けるときはその行に、外すときは同じテーマ（シリーズ）の印をすべて外す
@@ -321,6 +337,7 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
                 <div className="truncate text-[10px]" style={{ color: C.textMuted }}>{d.mode === "keyword" ? "用語" : "ニュース"}「{d.theme}」・{d.scenes}場面・{fmt(d.createdAt)}{d.source === "reserved" ? "・予約" : ""}</div>
               </div>
               <button onClick={() => openDraft(d)} disabled={disabled || busy} className="text-[11px] px-2 py-1 rounded" style={{ ...btn, opacity: disabled || busy ? 0.5 : 1 }}>開く</button>
+              <button onClick={() => removeDraft(d)} disabled={busy} title="関心のないテーマのドラフトを削除します" className="text-[11px] px-2 py-1 rounded" style={{ ...btn, color: C.rust ?? "#C0654B", opacity: busy ? 0.5 : 1 }}>削除</button>
             </div>
           ))}
           {drafts.length === 0 && (
@@ -339,6 +356,7 @@ export default function DraftPanel({ C, disabled, minutes, onOpen, hasProject = 
                     <div className="truncate text-[10px]" style={{ color: C.textMuted }}>{SOURCE_LABEL[d.source] || "自動"}・{MODE_LABEL[d.mode] || "ニュース"}「{d.theme}」・{d.scenes}場面・作成 {fmt(d.createdAt)}{d.source !== "backup" ? `・開いた日時 ${fmt(d.importedAt)}` : ""}</div>
                   </div>
                   <button onClick={() => openDraft(d, true)} disabled={disabled || busy} className="text-[11px] px-2 py-1 rounded" style={{ ...btn, opacity: disabled || busy ? 0.5 : 1 }}>もう一度開く</button>
+                  <button onClick={() => removeDraft(d)} disabled={busy} title="この台本を一覧から削除します" className="text-[11px] px-2 py-1 rounded" style={{ ...btn, color: C.rust ?? "#C0654B", opacity: busy ? 0.5 : 1 }}>削除</button>
                 </div>
               ))}
               {recent.length > 1 && (
