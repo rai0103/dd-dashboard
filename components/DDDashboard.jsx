@@ -4931,7 +4931,7 @@ function DataInputModal({ onClose, synthetic = null, qqqSynthetic = null, soxlSy
   // RSI（14日・ワイルダー方式。評価額/DDチャートのRSIと同じ計算）は、各銘柄の終値の並びから計算して末尾の列に出す
   // （既存の列の位置は変えない。取り込み時は列名で読むため、RSI列は無視される）。
   // SOXLは末尾に「SOXL,SOXL備考,SOXL_RSI14」を出す。SOXL上場（2010/3/11）より前は、SOXXの日次騰落率×3＋補正値で
-  // 合成した値（lib/soxlPreListingData.ts、2005/2/25〜）を実際の終値に接続したもの（lib/soxlSynthetic.ts）で、備考に注釈を付ける。
+  // 合成した値（lib/soxlPreListingData.ts、SOXX上場の2001/7/13〜）を実際の終値に接続したもの（lib/soxlSynthetic.ts）で、備考に注釈を付ける。
   const handleExportCSV = () => {
     const header = "Date,VOO,QQQ,GOLD,VOO備考,QQQ備考,VOO_RSI14,QQQ_RSI14,GOLD_RSI14,NKX,NKX_RSI14,SOXL,SOXL備考,SOXL_RSI14";
     const vooRows = synthetic ? synthetic.series : [];

@@ -5,8 +5,8 @@ import { parseSoxlPreListingCsv, buildSoxlEquivalentSeries } from "./soxlSynthet
 
 test("parseSoxlPreListingCsv: ヘッダー行を除き、日付昇順でDatedPrice[]を返す（バンドル済みSOXL上場前データの健全性確認）", () => {
   const series = parseSoxlPreListingCsv();
-  assert.ok(series.length > 1000); // 2005/2/25〜2010/3/10の営業日数（約1268件）
-  assert.equal(series[0].date.toISOString().slice(0, 10), "2005-02-25");
+  assert.ok(series.length > 2000); // 2001/7/13（SOXX上場）〜2010/3/10の営業日数（約2176件）
+  assert.equal(series[0].date.toISOString().slice(0, 10), "2001-07-13");
   assert.ok(series[0].price > 0);
   for (let i = 1; i < series.length; i++) assert.ok(series[i].date.getTime() > series[i - 1].date.getTime());
   // SOXL上場日（2010/3/11）以降のデータは含まれていないこと
