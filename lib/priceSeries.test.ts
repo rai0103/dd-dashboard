@@ -1,7 +1,8 @@
 // 実行: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { importUserPrices, applyApiGold, applyApiSoxl, resetPriceField, goldHistoryFetchStart, type PriceRecord } from "./priceSeries.ts";
+import { importUserPrices, applyApiGold, applyApiSoxl, resetPriceField, goldHistoryFetchStart, fillMissingCloses, type PriceRecord } from "./priceSeries.ts";
+import { bundledCloseRows } from "./bundledCloses.ts";
 
 const d = (s: string) => new Date(`${s}T00:00:00Z`);
 const goldOf = (series: PriceRecord[], s: string) => series.find((p) => p.date.toISOString().slice(0, 10) === s);
@@ -117,4 +118,26 @@ test("取引中に取得した値（API登録）は、後の取得の確定し�
   s = applyApiGold(s, [{ date: d("2026-12-15"), price: 3705.83 }, { date: d("2026-12-16"), price: 3645.39 }]).series;
   assert.equal(goldOf(s, "2026-12-15")?.gold, 3696.93);
   assert.equal(goldOf(s, "2026-12-16")?.gold, 3645.39);
+});
+
+test("同梱の終値は、保存済みの系列に無い日・無い項目だけを補う（保存済みの値は変えない）", () => {
+  const s: PriceRecord[] = [{ date: d("2026-12-15"), voo: 633.02, qqq: 626.53, soxl: 30.14, gold: 3705 }, { date: d("2026-12-17"), voo: 660.95, qqq: 667.39, soxl: 99 }];
+  const out = fillMissingCloses(s, [{ date: d("2026-12-16"), voo: 639.83, qqq: 638.94, soxl: 35.96 }, { date: d("2026-12-17"), soxl: 45.1 }, { date: d("2026-12-15"), soxl: 1 }]);
+  assert.deepEqual(goldOf(out, "2026-12-16"), { date: d("2026-12-16"), voo: 639.83, qqq: 638.94, soxl: 35.96 });
+  assert.equal(goldOf(out, "2026-12-17")?.soxl, 99);
+  assert.equal(goldOf(out, "2026-12-15")?.soxl, 30.14);
+  assert.equal(goldOf(out, "2026-12-15")?.gold, 3705);
+  // VOO・QQQの保存済みデータが無いときは補わない（SOXLは補う）
+  const empty = fillMissingCloses([], [{ date: d("2026-12-16"), voo: 639.83, qqq: 638.94, soxl: 35.96 }]);
+  assert.deepEqual(empty, [{ date: d("2026-12-16"), soxl: 35.96 }]);
+});
+
+test("同梱の終値：SOXLは上場日2010/3/11〜、VOO・QQQは抜けた日（12/16 等）", () => {
+  const rows = bundledCloseRows();
+  const soxl = rows.filter((r) => r.soxl != null);
+  assert.equal(soxl.length, 4221);
+  assert.equal(soxl[0].date.toISOString().slice(0, 10), "2010-03-11");
+  assert.equal(soxl[soxl.length - 1].date.toISOString().slice(0, 10), "2026-12-18");
+  const r16 = rows.find((r) => r.date.toISOString().slice(0, 10) === "2026-12-16");
+  assert.deepEqual([r16?.voo, r16?.qqq, r16?.soxl], [639.83, 638.94, 35.96]);
 });

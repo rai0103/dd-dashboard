@@ -20,8 +20,8 @@ test("buildSoxlEquivalentSeries: 重複日が無い場合（通常ケース）�
     { date: new Date("2010-03-10"), price: 11 }, // 最終日
   ];
   const soxl = [
-    { date: new Date("2010-03-11"), price: 5.5 }, // 最初日（重複なし）
-    { date: new Date("2010-03-12"), price: 6 },
+    { date: new Date("2010-03-12"), price: 5.5 }, // 最初日（重複なし。上場日より後から始まる実データ）
+    { date: new Date("2010-03-15"), price: 6 },
   ];
   const r = buildSoxlEquivalentSeries(pre, soxl);
   assert.equal(r.mode, "spliced-boundary");
@@ -73,4 +73,13 @@ test("buildSoxlEquivalentSeries: 騰落率は補正係数に影響されない�
   const r = buildSoxlEquivalentSeries(pre, soxl);
   const ret = r.series[1].price / r.series[0].price - 1;
   assert.ok(Math.abs(ret - 0.05) < 1e-9);
+});
+
+test("buildSoxlEquivalentSeries: 実データが上場日（2010/3/11）から始まるときは、上場前の合成データを倍率1でつなぐ", () => {
+  const pre = [{ date: new Date("2010-03-09"), price: 0.58 }, { date: new Date("2010-03-10"), price: 0.62 }];
+  const soxl = [{ date: new Date("2010-03-11"), price: 0.6 }, { date: new Date("2010-03-12"), price: 0.59 }];
+  const r = buildSoxlEquivalentSeries(pre, soxl);
+  assert.equal(r.factor, 1);
+  assert.equal(r.series[1].price, 0.62); // 3/10の値はそのまま（3/11へ -3.2% の値動きが残る）
+  assert.equal(r.series[2].price, 0.6);
 });

@@ -31,7 +31,8 @@ import { yearEventText, recoveryInfo, presidentFor } from "@/lib/yearEvents";
 import { decodeCp932, parseTradeCsv, mergeTrades, computeRealizedEvents, aggregateRanking, splitRanking, periodOptions, emptyTradeHistory, TRADE_KIND_LABEL } from "@/lib/tradeHistory";
 import { OWNER_RAKUTEN_SAKI, OWNER_RAKUTEN_SHIN, OWNER_MOOMOO, OWNER_OPTIONS, RAKUTEN_OWNERS, migrateHoldingsOwners, migrateAsOfKeys, detectRakutenOwnerFromFileName, ownerDisplayLabel } from "@/lib/owners";
 import { BROKERS, brokerByKey, extractionToPreviewRows, previewRowsToHoldings, replaceBrokerHoldings, aggregateLabelsReplacedByBrokers, rowValue, reconcileWithAccountTotal, isPlausibleBrokerRate, guessBrokerRank, reconciliationTarget, sectionChecks, buildBrokerSummary, profitChecks, appendHoldingSnapshot, holdingChanges } from "@/lib/brokerImport";
-import { importUserPrices, applyApiGold, applyApiSoxl, resetPriceField, goldHistoryFetchStart } from "@/lib/priceSeries";
+import { importUserPrices, applyApiGold, applyApiSoxl, resetPriceField, goldHistoryFetchStart, fillMissingCloses } from "@/lib/priceSeries";
+import { bundledCloseRows } from "@/lib/bundledCloses";
 import { buildStatsTable, computeMddHoldProbability, depthBucketIndex, DEPTH_BUCKETS, LOW_SAMPLE_N, PROGRESSION_LEVELS, PACE_TIER_LABEL, countRsiBreaks } from "@/lib/bottomScore";
 import { judge, backtestEpisodes, backtestEpisode, summarizeBacktest, memoryRecordOf, addMemory, memoryPoints, memorySummary, dailyJudgments, dateKey as ensDateKey, ENSEMBLE_VERSION, BT_POINTS_PER_EP } from "@/lib/bottomEnsemble";
 import { computeYearForecast, yearForecastTrajectory, yearEndProjectionPath, computeNextYearForecast, computeQqqSpxCorrelation, buildAnnualReturns, presidentialCycleAverage, seasonalMonthlyAverages } from "@/lib/yearForecast";
@@ -109,6 +110,8 @@ const SEED_SERIES = buildSeedSeries();
 const NDX_PRE_QQQ_SERIES = parseNdxPreQqqCsv();
 // SOXL ETF上場（2010年3月11日）より前の合成データ（lib/soxlPreListingData.ts、SOXXから3倍＋補正値で換算・出所：Stooq）。
 const SOXL_PRE_LISTING_SERIES = parseSoxlPreListingCsv();
+// アプリに同梱した終値（SOXLの上場後の全期間・VOO/QQQの抜けた日。lib/bundledCloses.ts）。保存済みの値が無い日だけを補う
+const BUNDLED_CLOSE_ROWS = bundledCloseRows();
 // 日経平均株価の日次終値（lib/nkxData.ts、1949年5月16日〜バンドル作成日。出所：Stooq）。以降の日は起動時にWorkerから追加取得する。
 const NKX_BUNDLE_SERIES = parseNkxBundle();
 
@@ -9797,9 +9800,11 @@ export default function DDDashboard() {
     }
   }
 
-  const vooCalcSeries = useMemo(() => seriesFromVooQqq(vooQqqSeries, "voo"), [vooQqqSeries]);
-  const qqqCalcSeries = useMemo(() => seriesFromVooQqq(vooQqqSeries, "qqq"), [vooQqqSeries]);
-  const soxlCalcSeries = useMemo(() => seriesFromVooQqq(vooQqqSeries, "soxl"), [vooQqqSeries]);
+  // 計算用：保存済みの終値に、同梱の終値（保存済みの値が無い日・項目だけ）を補ったもの（保存はしない）
+  const vooQqqFilled = useMemo(() => fillMissingCloses(vooQqqSeries, BUNDLED_CLOSE_ROWS), [vooQqqSeries]);
+  const vooCalcSeries = useMemo(() => seriesFromVooQqq(vooQqqFilled, "voo"), [vooQqqFilled]);
+  const qqqCalcSeries = useMemo(() => seriesFromVooQqq(vooQqqFilled, "qqq"), [vooQqqFilled]);
+  const soxlCalcSeries = useMemo(() => seriesFromVooQqq(vooQqqFilled, "soxl"), [vooQqqFilled]);
   // SP500本系列（DDチャート・年比較・トラックレコード等の全機能の入力）＝ VOO換算の合成シリーズ（lib/sp500Synthetic.ts）。
   // SP500指数の手動入力は終了し、これまでの手動データ（rawSeries＝IndexedDB "voo_price_history"）はバックアップ兼「接続点より前の履歴」として使う。
   // 接続点（SP500とVOOの両方がある最も新しい日）より前＝SP500指数×補正係数、以降＝自動取得のVOO終値。初期バンドルデータ（seed）は接続に使わない。

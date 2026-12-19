@@ -86,3 +86,28 @@ export function goldHistoryFetchStart(series: PriceRecord[], today: Date, opts: 
   const from = new Date(Math.min(last.getTime(), today.getTime()) - redoDays * 86400000);
   return { startDate: dayKey(from) };
 }
+
+// アプリに同梱した終値（lib/bundledCloses.ts）で、保存済みの系列に無い日・無い項目だけを補う（計算用。保存はしない）。
+// 保存済みの値（自動取得・CSV取り込み・直接入力）は変えない。
+// holeOnly の項目（VOO・QQQ）は、保存済みの系列の「抜け」だけを補う（その日の7日前までに保存済みの値があるときだけ）。
+// 保存済みのデータがまだ無い（読み込み前・未取り込み）ときに、同梱の数日分だけの系列にならないようにするため。
+export function fillMissingCloses(series: PriceRecord[], rows: { date: Date; voo?: number; qqq?: number; soxl?: number }[], holeOnly: ("voo" | "qqq" | "soxl")[] = ["voo", "qqq"]): PriceRecord[] {
+  if (!rows.length) return series;
+  const map = byDate(series);
+  const has: Record<string, number[]> = {};
+  for (const f of holeOnly) has[f] = series.filter((p) => p[f] != null).map((p) => p.date.getTime()).sort((x, y) => x - y);
+  const hasBefore = (f: string, t: number) => { const a = has[f]; if (!a || !a.length) return false; let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < t) lo = m + 1; else hi = m; } return lo > 0 && t - a[lo - 1] <= 7 * 86400000; };
+  let changed = false;
+  for (const row of rows) {
+    const key = dayKey(row.date);
+    const cur = map.get(key);
+    let next: PriceRecord | null = null;
+    for (const f of ["voo", "qqq", "soxl"] as const) {
+      if (row[f] == null || (cur && cur[f] != null)) continue;
+      if (holeOnly.includes(f) && !hasBefore(f, row.date.getTime())) continue;
+      next = { ...(next ?? cur ?? { date: row.date }), [f]: row[f] };
+    }
+    if (next) { map.set(key, next); changed = true; }
+  }
+  return changed ? sorted(map) : series;
+}

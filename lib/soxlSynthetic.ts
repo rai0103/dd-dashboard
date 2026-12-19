@@ -20,6 +20,8 @@ export interface SoxlSyntheticResult {
 }
 
 const iso = (d: Date) => d.toISOString().slice(0, 10);
+/** SOXL ETFの上場日（実データの最初の日） */
+export const SOXL_LISTING_DATE = "2010-03-11";
 
 // lib/soxlPreListingData.tsの「date,close」CSV文字列（1行目はヘッダー）をDatedPrice[]にパースする。
 export function parseSoxlPreListingCsv(csv: string = SOXL_PRE_LISTING_CSV): DatedPrice[] {
@@ -66,7 +68,9 @@ export function buildSoxlEquivalentSeries(preListing: DatedPrice[], soxl: DatedP
   const preBeforeSoxl = pre.filter((p) => iso(p.date) < sFirstIso);
   if (!preBeforeSoxl.length) return { series: sx, junctionDate: null, factor: null, preListingCount: 0, soxlCount: sx.length, mode: "soxl-only" };
   const lastPre = preBeforeSoxl[preBeforeSoxl.length - 1];
-  const factor = sx[0].price / lastPre.price;
+  // 実データが上場日（2010/3/11）から始まるときは、上場前の合成データがすでに上場日の終値を起点に逆算されているため、倍率1でつなぐ
+  // （最終日の値を上場日の値にそろえると、3/10→3/11の1日の値動きが消え、上場前の全期間が約3%ずれていた。2026/12/19）
+  const factor = sFirstIso === SOXL_LISTING_DATE ? 1 : sx[0].price / lastPre.price;
   const before = preBeforeSoxl.map((p) => ({ date: p.date, price: p.price * factor }));
   return { series: [...before, ...sx], junctionDate: sFirstIso, factor, preListingCount: before.length, soxlCount: sx.length, mode: "spliced-boundary" };
 }
