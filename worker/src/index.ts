@@ -47,6 +47,26 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 type TwelveDataQuote = { symbol?: string; close?: string; datetime?: string; code?: number; message?: string };
 
+/** Yahoo Finance の日足の終値（{date, close}[]、日付は取引所の現地日付・昇順）。Stooqが使えないときの代わり */
+async function yahooDailyCloses(symbol: string, from: Date): Promise<{ date: string; close: number }[]> {
+  const p1 = Math.floor(from.getTime() / 1000), p2 = Math.floor(Date.now() / 1000) + 86400;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?period1=${p1}&period2=${p2}&interval=1d`;
+  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; dd-dashboard/1.0)" }, signal: AbortSignal.timeout(10000) });
+  if (!res.ok) throw new Error(`yahoo responded ${res.status}`);
+  const j = (await res.json()) as any;
+  const r = j?.chart?.result?.[0];
+  if (!r || !Array.isArray(r.timestamp)) return [];
+  const off = Number(r.meta?.gmtoffset) || 0;
+  const closes = r.indicators?.quote?.[0]?.close || [];
+  const byDate = new Map<string, number>();
+  r.timestamp.forEach((t: number, i: number) => {
+    const c = Number(closes[i]);
+    if (!(c > 0)) return;
+    byDate.set(new Date((t + off) * 1000).toISOString().slice(0, 10), Math.round(c * 100) / 100);
+  });
+  return [...byDate].map(([date, close]) => ({ date, close })).sort((a, b) => a.date.localeCompare(b.date));
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS_HEADERS });
@@ -159,9 +179,18 @@ export default {
         const from = startDate ? new Date(startDate + "T00:00:00Z") : new Date(today.getTime() - 30 * 86400000);
         const ymd = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, "");
         const stooqUrl = `https://stooq.com/q/d/l/?s=%5Enkx&i=d&d1=${ymd(from)}&d2=${ymd(new Date(today.getTime() + 86400000))}`;
-        const res = await fetch(stooqUrl, { headers: { "User-Agent": "Mozilla/5.0 (compatible; dd-dashboard/1.0)" } });
-        if (!res.ok) throw new Error(`stooq responded ${res.status}`);
-        const text = (await res.text()).trim();
+        // 2026年11月中旬から、WorkerからStooqへの接続が失敗する（522）ようになったため、Stooqが使えないときは
+        // Yahoo Finance（^N225）の日足で代わりに返す（11/13の終値はStooq 61142.3・Yahoo 61142.35で一致）
+        let text = "";
+        try {
+          const res = await fetch(stooqUrl, { headers: { "User-Agent": "Mozilla/5.0 (compatible; dd-dashboard/1.0)" }, signal: AbortSignal.timeout(8000) });
+          if (!res.ok) throw new Error(`stooq responded ${res.status}`);
+          text = (await res.text()).trim();
+          if (!/^no data/i.test(text) && !/^date/i.test(text)) throw new Error("unexpected stooq response: " + text.slice(0, 60));
+        } catch (e) {
+          const values = await yahooDailyCloses("^N225", from);
+          return jsonResponse({ values, source: "yahoo", stooqError: e instanceof Error ? e.message : String(e) });
+        }
         if (/^no data/i.test(text)) return jsonResponse({ values: [] });
         const lines = text.split(/\r?\n/);
         const head = lines[0].split(",").map((h) => h.trim().toLowerCase());

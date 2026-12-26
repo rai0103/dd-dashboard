@@ -18,12 +18,12 @@ test("parseStooqDaily：StooqのCSVから1949/5/16以降の終値だけを取り
 });
 
 test("mergeNkx・nkxStoredRows・nkxNextStart：追加分を後勝ちでつなぎ、保存はバンドル最終日より後だけ", () => {
-  const b = parseStooqDaily("Date,Close\n2026-11-12,60819.36\n2026-11-13,61142.35\n");
-  const st = parseStooqDaily("Date,Close\n2026-11-13,61200\n2026-11-16,61500\n");
+  const b = parseStooqDaily("Date,Close\n2026-12-24,60615.39\n2026-12-25,60245.04\n");
+  const st = parseStooqDaily("Date,Close\n2026-12-25,60300\n2026-12-28,61500\n");
   const m = mergeNkx(b, st);
-  assert.deepEqual(m.map((p) => p.price), [60819.36, 61200, 61500]);
-  assert.deepEqual(nkxStoredRows(m).map((r) => r.date), ["2026-11-16"]);
-  assert.equal(nkxNextStart(m), "2026-11-17");
+  assert.deepEqual(m.map((p) => p.price), [60615.39, 60300, 61500]);
+  assert.deepEqual(nkxStoredRows(m).map((r) => r.date), ["2026-12-28"]);
+  assert.equal(nkxNextStart(m), "2026-12-29");
 });
 
 test("isStaleSinceTokyo：翌営業日の18:00（東京時間）を過ぎても終値が無ければ未更新", () => {
