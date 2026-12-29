@@ -21,7 +21,7 @@ import { formatPct, calendarYearPrincipalChanges, calendarYearPriceTwr, calendar
 import { fxExposureOf } from "@/lib/fxExposure";
 import { isStaleSince } from "@/lib/marketClock";
 import { amountsByClass, largestRemainderPercent, allocationDiff, topHoldingsByClass, ddLabel } from "@/lib/currentAllocation";
-import { RISK_CLASSES, classMixByAccount, monthlyClassRows, recordMonth, snapshotMixes, excelAccountOf, toPercentRow, dataMonth, RISK_CLASS_START_MONTH, RAKUTEN_ACCOUNT, addPastMonth, displayStartMonth, monthOfAsOf } from "@/lib/riskClassHistory";
+import { RISK_CLASSES, classMixByAccount, monthlyClassRows, recordMonth, snapshotMixes, excelAccountOf, toPercentRow, toShares, dataMonth, RISK_CLASS_START_MONTH, RAKUTEN_ACCOUNT, addPastMonth, displayStartMonth, monthOfAsOf } from "@/lib/riskClassHistory";
 import { computeAccelSensor, summarizeAccelForVideo, summarizeAthPaceForVideo } from "@/lib/accelSensor";
 import { summarizeRollingReturnsForVideo } from "@/lib/rollingReturn";
 import { summarizeDailyMoveBucketsForVideo } from "@/lib/dailyMoveBuckets";
@@ -8916,8 +8916,8 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
       const b = brokerByKey(key);
       return b && Array.isArray(list) ? list.map((sn) => ({ account: excelAccountOf(b.owner), date: sn.date, items: sn.items })) : [];
     });
-    return monthlyClassRows({ accountSeries: data?.accountSeries ?? [], mixes: classMixByAccount(holdings), fixedRank: RISK_CLASS_FIXED_RANK, monthMixes: snapshotMixes(snaps, (n) => rankByName.get(n)), recorded });
-  }, [data, holdings, brokerHoldingHistory, recorded]);
+    return monthlyClassRows({ accountSeries: data?.accountSeries ?? [], mixes: classMixByAccount(holdings), fixedRank: RISK_CLASS_FIXED_RANK, monthMixes: snapshotMixes(snaps, (n) => rankByName.get(n)), recorded, othersMix: toShares(othersNow) });
+  }, [data, holdings, brokerHoldingHistory, recorded, othersNow]);
   const shown = useMemo(() => rows.filter((r) => r.month >= startMonth && (!range?.start || r.month >= `${range.start}-01`) && (!range?.end || r.month <= `${range.end}-12`)), [rows, range, startMonth]);
   const chartData = useMemo(() => shown.map((r) => {
     const pct = toPercentRow(r);
@@ -8925,6 +8925,8 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
   }), [shown, mode]);
   const nEst = shown.filter((r) => r.source === "estimated").length;
   const csvMonths = shown.filter((r) => r.source === "csv").map((r) => r.month.replace("-", "/"));
+  // 以前の版で追加した月（楽天証券の分を別に持っていない）は、合計をExcelにそろえられないので、もう一度追加してもらう
+  const oldCsvMonths = Object.entries(recorded || {}).filter(([, r]) => r?.src === "csv" && !r.rakuten).map(([m]) => m.replace("-", "/")).sort();
   const amountTicks = useMemo(() => riskClassAmountTicks(Math.max(0, ...shown.map((r) => r.total))), [shown]);
   return (
     <div>
@@ -8961,7 +8963,7 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
           </div>
           <div className="text-[10px] mt-1 space-y-0.5" style={{ color: C.textDim }}>
             <div>※濃い色の月は、記録したその月のA〜E評価額です（A〜E配分乖離と同じ合算済みの保有データ）。月末の残高のCSV等を取り込むと、その月の値が月末の値に更新されます（月初3日以内の日付の取り込みは前月末の値として記録）。</div>
-            {csvMonths.length > 0 && <div>※{csvMonths.join("・")}は、過去の月末の楽天CSVから追加した月です（楽天証券以外の口座は、追加したときの値＝直近の月末の値を使っています）。</div>}
+            {csvMonths.length > 0 && <div>※{csvMonths.join("・")}は、過去の月末の楽天CSVから追加した月です。楽天証券はCSVのA〜E、楽天証券以外は「その月の口座合計（投資収支Excel）−楽天証券」を直近の楽天証券以外のA〜Eの配分で分けています（月の合計はExcelの口座合計と一致）。</div>}
             {nEst > 0 && <div>※薄い色の月（{nEst}か月）は、記録が無いため推定です。投資収支Excelの口座別評価額（月末）を、いまの口座ごとのA〜Eの内訳で分けています。</div>}
           </div>
         </>
@@ -8971,6 +8973,7 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
           <Upload size={10} /> 過去の月末の楽天CSVで月を追加（私・妻の2ファイル）
           <input type="file" accept=".csv,text/csv" multiple style={{ display: "none" }} onChange={(e) => { const fs = [...(e.target.files || [])]; e.target.value = ""; if (fs.length) importPastCsv(fs); }} />
         </label>
+        {oldCsvMonths.length > 0 && !pastMsg && <span className="text-[10px]" style={{ color: C.amber }}>{oldCsvMonths.join("・")}は以前の方法で追加した月です。同じCSVをもう一度追加すると、合計が投資収支Excelの口座合計とそろいます（全部の月のファイルをまとめて選べます）</span>}
         {pastMsg && (
           <span className="text-[10px]" style={{ lineHeight: 1.6 }}>
             {pastMsg.ok.length > 0 && <span style={{ color: C.teal }}>追加しました：{pastMsg.ok.join("、")}　</span>}

@@ -13,7 +13,13 @@
 export const RISK_CLASSES = ["A", "B", "C", "D", "E"] as const;
 export type RiskClass = (typeof RISK_CLASSES)[number];
 export type ClassValues = Record<RiskClass, number>;
-export interface RecordedMonth extends ClassValues { at: string; /** csv＝過去の月末の楽天CSVから追加した月 */ src?: "csv" }
+export interface RecordedMonth extends ClassValues {
+  at: string;
+  /** csv＝過去の月末の楽天CSVから追加した月 */
+  src?: "csv";
+  /** 楽天CSVから追加した月の、楽天証券の分のA〜E（楽天証券以外は表示のときにその月の口座合計から求める） */
+  rakuten?: ClassValues;
+}
 export type RiskClassHistory = Record<string, RecordedMonth>; // { "YYYY-MM": { A..E（円）, at（保存した日時） } }
 export interface ClassHolding { name: string; rank: string; amount: number; owner?: string }
 export interface MonthRow { month: string; values: ClassValues; total: number; source: "recorded" | "csv" | "estimated" }
@@ -79,7 +85,16 @@ export function monthlyClassRows(o: {
   fixedRank: Record<string, string>;
   monthMixes?: Record<string, Record<string, ClassValues>>;
   recorded?: RiskClassHistory | null;
+  /** 楽天CSVから追加した月の、楽天証券以外のA〜Eの割合（直近の楽天証券以外の配分） */
+  othersMix?: ClassValues | null;
 }): MonthRow[] {
+  // 月ごとの口座合計（投資収支Excelの月末の口座別評価額の合計）
+  const accountTotal = new Map<string, number>();
+  for (const p of o.accountSeries || []) {
+    const month = String(p.date || "").slice(0, 7);
+    const t = Object.values(p.accounts || {}).reduce<number>((s, v) => s + (v != null && Number.isFinite(Number(v)) ? Number(v) : 0), 0);
+    if (t > 0) accountTotal.set(month, t);
+  }
   const rows = new Map<string, MonthRow>();
   for (const p of o.accountSeries || []) {
     const month = String(p.date || "").slice(0, 7);
@@ -99,7 +114,15 @@ export function monthlyClassRows(o: {
   for (const [month, r] of Object.entries(o.recorded || {})) {
     if (!/^\d{4}-\d{2}$/.test(month) || !r) continue;
     const v = zero();
-    for (const c of RISK_CLASSES) v[c] = Number(r[c]) || 0;
+    const acctTotal = accountTotal.get(month);
+    if (r.src === "csv" && r.rakuten && acctTotal && o.othersMix) {
+      // 楽天CSVから追加した月：楽天証券はCSVのA〜E、楽天証券以外は「その月の口座合計−楽天証券」を直近の楽天証券以外の配分で分ける（月の合計がExcelの口座合計と一致する）
+      const rak = RISK_CLASSES.reduce((s, c) => s + (Number(r.rakuten![c]) || 0), 0);
+      const rest = Math.max(0, acctTotal - rak);
+      for (const c of RISK_CLASSES) v[c] = (Number(r.rakuten[c]) || 0) + rest * (o.othersMix[c] || 0);
+    } else {
+      for (const c of RISK_CLASSES) v[c] = Number(r[c]) || 0;
+    }
     const total = RISK_CLASSES.reduce((s, c) => s + v[c], 0);
     if (total > 0) rows.set(month, { month, values: v, total, source: r.src === "csv" ? "csv" : "recorded" });
   }
@@ -130,14 +153,15 @@ export function displayStartMonth(history: RiskClassHistory | null | undefined):
 }
 
 /**
- * 過去の月末の楽天CSVから、その月の記録を作る：楽天証券はCSVのA〜E、楽天証券以外（moomoo・大和・Coin Check・iDeCo）は
- * いまの値（投資収支Excelの最新の月末＝直近の月末の値）をそのまま使う。
+ * 過去の月末の楽天CSVから、その月の記録を作る。楽天証券のA〜E（rakuten）を保存し、楽天証券以外は表示のときに
+ * 「その月の口座合計（投資収支Excel）−楽天証券」を直近の楽天証券以外の配分で分けて求める（monthlyClassRows）。
+ * A〜Eの値（othersは追加したときの楽天証券以外の値）は、Excelにその月が無いときの予備。
  */
 export function addPastMonth(history: RiskClassHistory | null | undefined, month: string, rakuten: ClassValues, others: ClassValues, at: string): RiskClassHistory | null {
-  const v = zero();
-  for (const c of RISK_CLASSES) v[c] = Math.round((Number(rakuten[c]) || 0) + (Number(others[c]) || 0));
+  const v = zero(), rak = zero();
+  for (const c of RISK_CLASSES) { rak[c] = Math.round(Number(rakuten[c]) || 0); v[c] = rak[c] + Math.round(Number(others[c]) || 0); }
   if (!/^\d{4}-\d{2}$/.test(month) || !(RISK_CLASSES.reduce((s, c) => s + v[c], 0) > 0)) return null;
-  return { ...(history ?? {}), [month]: { ...v, at, src: "csv" } };
+  return { ...(history ?? {}), [month]: { ...v, at, src: "csv", rakuten: rak } };
 }
 
 /** その月の記録を足す・更新する。値が変わらなければ null（保存しない） */

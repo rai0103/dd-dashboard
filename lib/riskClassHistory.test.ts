@@ -74,10 +74,23 @@ test("過去の月末の楽天CSVから月を追加：楽天＋楽天以外（�
   const { addPastMonth, displayStartMonth } = await import("./riskClassHistory.ts");
   assert.equal(displayStartMonth(null), "2026-11");
   const h = addPastMonth({ "2026-12": { A: 1, B: 0, C: 0, D: 0, E: 0, at: "x" } }, "2026-10", { A: 10, B: 0, C: 20, D: 0, E: 0 }, { A: 0, B: 5, C: 0, D: 0, E: 1 }, "t")!;
-  assert.deepEqual(h["2026-10"], { A: 10, B: 5, C: 20, D: 0, E: 1, at: "t", src: "csv" });
+  assert.deepEqual(h["2026-10"], { A: 10, B: 5, C: 20, D: 0, E: 1, at: "t", src: "csv", rakuten: { A: 10, B: 0, C: 20, D: 0, E: 0 } });
   assert.equal(displayStartMonth(h), "2026-10");
   const rows = monthlyClassRows({ accountSeries: [], mixes: {}, fixedRank: {}, recorded: h });
   assert.deepEqual(rows.map((r) => [r.month, r.source]), [["2026-10", "csv"], ["2026-12", "recorded"]]);
   // その後の記録（12月）で、10月は消えない
   assert.ok(recordMonth(h, "2026-12", { A: 2, B: 0, C: 0, D: 0, E: 0 }, "u")!["2026-10"]);
+});
+
+test("楽天CSVから追加した月：楽天以外＝その月の口座合計−楽天を、直近の楽天以外の配分で分ける（合計がExcelと一致）", async () => {
+  const { addPastMonth } = await import("./riskClassHistory.ts");
+  const h = addPastMonth(null, "2026-10", { A: 100, B: 0, C: 300, D: 0, E: 0 }, { A: 0, B: 999, C: 0, D: 0, E: 0 }, "t")!;
+  const accountSeries = [{ date: "2026-10-31", accounts: { "楽天証券（私＋妻）": 410, "moomoo証券": 50, "iDeCo": 40, "Coin Check": null } }];
+  const rows = monthlyClassRows({ accountSeries, mixes: {}, fixedRank: {}, recorded: h, othersMix: { A: 0, B: 0.5, C: 0, D: 0.25, E: 0.25 } });
+  assert.equal(rows[0].source, "csv");
+  assert.equal(rows[0].total, 500);
+  assert.deepEqual(rows[0].values, { A: 100, B: 50, C: 300, D: 25, E: 25 });
+  // Excelにその月が無ければ、保存した値（予備）
+  const rows2 = monthlyClassRows({ accountSeries: [], mixes: {}, fixedRank: {}, recorded: h, othersMix: { A: 0, B: 1, C: 0, D: 0, E: 0 } });
+  assert.deepEqual(rows2[0].values, { A: 100, B: 999, C: 300, D: 0, E: 0 });
 });
