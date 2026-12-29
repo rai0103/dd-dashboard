@@ -21,6 +21,7 @@ import { formatPct, calendarYearPrincipalChanges, calendarYearPriceTwr, calendar
 import { fxExposureOf } from "@/lib/fxExposure";
 import { isStaleSince } from "@/lib/marketClock";
 import { amountsByClass, largestRemainderPercent, allocationDiff, topHoldingsByClass, ddLabel } from "@/lib/currentAllocation";
+import { RISK_CLASSES, classMixByAccount, monthlyClassRows, recordMonth, snapshotMixes, excelAccountOf, toPercentRow } from "@/lib/riskClassHistory";
 import { computeAccelSensor, summarizeAccelForVideo, summarizeAthPaceForVideo } from "@/lib/accelSensor";
 import { summarizeRollingReturnsForVideo } from "@/lib/rollingReturn";
 import { summarizeDailyMoveBucketsForVideo } from "@/lib/dailyMoveBuckets";
@@ -8837,7 +8838,86 @@ function TradeRankingSection({ history, onSave, onReset }) {
     </div>
   );
 }
-function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdingsAsOf = {}, brokerHoldingHistory = {}, brokerSummaries = {}, onOpenUpload, onReset, tradeHistory = null, onSaveTradeHistory, onResetTradeHistory }) {
+// ---- 実績パフォーマンス：リスククラス（A〜E）の推移（月ごとの積み上げ棒グラフ） ----
+// 月ごとの値は lib/riskClassHistory.ts：記録（ダッシュボードを開いたときにその月のA〜E評価額を保存）があればそれを、
+// 無い過去の月は投資収支Excelの口座別評価額（月末）をいまの口座ごとのクラスの内訳で分けた推定値を使う（薄い色で表示）。
+const RISK_CLASS_FIXED_RANK = Object.fromEntries(VIRTUAL_ACCOUNT_CONFIG.map((c) => [c.label, c.rank]));
+function RiskClassHistoryTooltip({ active, payload, mode, yen }) {
+  if (!active || !payload?.length) return null;
+  const p = payload[0].payload;
+  return (
+    <div className="rounded px-2 py-1.5 text-[11px]" style={{ background: C.panel, border: `1px solid ${C.border}`, color: C.text }}>
+      <div className="font-semibold mb-0.5">{p.month.replace("-", "/")}　<span style={{ color: p.est ? C.amber : C.teal }}>{p.est ? "推定" : "記録"}</span></div>
+      {[...RISK_CLASSES].reverse().map((c) => (
+        <div key={c} className="flex items-center gap-1.5 mono">
+          <span style={{ width: 8, height: 8, background: rankColor(c), display: "inline-block" }} />
+          <span style={{ width: 12 }}>{c}</span>
+          <span style={{ width: 44, textAlign: "right" }}>{p.pct[c].toFixed(1)}%</span>
+          <span style={{ color: C.textMuted }}>{yen(p.amt[c])}</span>
+        </div>
+      ))}
+      <div className="mono mt-0.5" style={{ color: C.textMuted }}>合計 {yen(p.total)}</div>
+    </div>
+  );
+}
+function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorded, range, yen }) {
+  const [mode, setMode] = useState("pct"); // pct＝構成比（%）／amount＝金額
+  const rows = useMemo(() => {
+    const rankByName = new Map(holdings.map((h) => [h.name, h.rank]));
+    const snaps = Object.entries(brokerHoldingHistory || {}).flatMap(([key, list]) => {
+      const b = brokerByKey(key);
+      return b && Array.isArray(list) ? list.map((sn) => ({ account: excelAccountOf(b.owner), date: sn.date, items: sn.items })) : [];
+    });
+    return monthlyClassRows({ accountSeries: data?.accountSeries ?? [], mixes: classMixByAccount(holdings), fixedRank: RISK_CLASS_FIXED_RANK, monthMixes: snapshotMixes(snaps, (n) => rankByName.get(n)), recorded });
+  }, [data, holdings, brokerHoldingHistory, recorded]);
+  const shown = useMemo(() => rows.filter((r) => (!range?.start || r.month >= `${range.start}-01`) && (!range?.end || r.month <= `${range.end}-12`)), [rows, range]);
+  const chartData = useMemo(() => shown.map((r) => {
+    const pct = toPercentRow(r);
+    return { month: r.month, est: r.source === "estimated", total: r.total, pct, amt: r.values, ...(mode === "pct" ? pct : r.values) };
+  }), [shown, mode]);
+  const nEst = shown.filter((r) => r.source === "estimated").length;
+  return (
+    <div>
+      <div className="flex items-center gap-2 mb-2 flex-wrap">
+        <div className="text-xs font-semibold">リスククラス（A〜E）の推移（月ごと）</div>
+        <div className="ml-auto flex rounded overflow-hidden" style={{ border: `1px solid ${C.border}` }}>
+          {[["pct", "構成比"], ["amount", "金額"]].map(([k, l]) => (
+            <button key={k} onClick={() => setMode(k)} className="text-[10px] px-2 py-0.5" style={{ background: mode === k ? C.teal : "transparent", color: mode === k ? C.bg : C.textMuted, border: "none", cursor: "pointer" }}>{l}</button>
+          ))}
+        </div>
+      </div>
+      {chartData.length ? (
+        <>
+          <div className="flex items-center gap-3 mb-1 flex-wrap text-[10px]" style={{ color: C.textMuted }}>
+            {RISK_CLASSES.map((c) => <span key={c} className="flex items-center gap-1"><span style={{ width: 8, height: 8, background: rankColor(c), display: "inline-block" }} />{c}</span>)}
+            {nEst > 0 && <span className="flex items-center gap-1"><span style={{ width: 8, height: 8, background: rankColor("C"), opacity: 0.6, display: "inline-block" }} />薄い色＝推定</span>}
+          </div>
+          <div style={{ width: "100%", height: 240 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={chartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke={C.borderSoft} vertical={false} />
+                <XAxis dataKey="month" tick={{ fontSize: 9, fill: C.textDim }} tickFormatter={(v) => `${v.slice(2, 4)}/${v.slice(5, 7)}`} minTickGap={8} />
+                <YAxis tick={{ fontSize: 9, fill: C.textDim }} domain={mode === "pct" ? [0, 100] : [0, "auto"]} ticks={mode === "pct" ? [0, 25, 50, 75, 100] : undefined} tickFormatter={(v) => (mode === "pct" ? `${v}%` : `${Math.round(v / 10000).toLocaleString()}万`)} width={mode === "pct" ? 34 : 52} />
+                <Tooltip content={<RiskClassHistoryTooltip mode={mode} yen={yen} />} cursor={{ fill: "rgba(255,255,255,0.05)" }} />
+                {RISK_CLASSES.map((c) => (
+                  <Bar key={c} dataKey={c} name={c} stackId="rc" fill={rankColor(c)} isAnimationActive={false}>
+                    {chartData.map((p, i) => <Cell key={i} fillOpacity={p.est ? 0.6 : 1} />)}
+                  </Bar>
+                ))}
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="text-[10px] mt-1 space-y-0.5" style={{ color: C.textDim }}>
+            <div>※濃い色の月は、ダッシュボードを開いたときに記録したその月のA〜E評価額です（月の最後に開いたときの値。A〜E配分乖離と同じ合算済みの保有データ）。</div>
+            {nEst > 0 && <div>※薄い色の月（{nEst}か月）は推定です。投資収支Excelの口座別評価額（月末）を、いまの口座ごとのA〜Eの内訳（スクショ取込の記録がある月はその月の内訳）で分けています。売買で内訳が変わった月は実際と異なります。</div>}
+          </div>
+        </>
+      ) : <div className="text-xs" style={{ color: C.textDim }}>表示できる月がありません（投資収支Excelの口座別評価額か、保有データの取り込みが必要です）。</div>}
+    </div>
+  );
+}
+
+function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdingsAsOf = {}, brokerHoldingHistory = {}, brokerSummaries = {}, riskClassHistory = null, onOpenUpload, onReset, tradeHistory = null, onSaveTradeHistory, onResetTradeHistory }) {
   const yen = (v) => (v == null ? "—" : `¥${Math.round(v).toLocaleString()}`);
   const allSeries = data?.series ?? [];
   // [表示期間] グラフ・表の開始年／終了年（ブラウザに覚えておく）。起点は開始年の前年末（その年の成績も見えるように）
@@ -9131,6 +9211,8 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
         ) : <div className="text-xs" style={{ color: C.textDim }}>口座別データがありません。</div>}
       </div>
 
+      <RiskClassHistorySection data={data} holdings={holdings} brokerHoldingHistory={brokerHoldingHistory} recorded={riskClassHistory} range={range} yen={yen} />
+
       <div>
         <div className="text-xs font-semibold mb-2">FIREトライアル</div>
         {fireChartData.length ? (
@@ -9212,6 +9294,7 @@ export default function DDDashboard() {
   const [holdings, setHoldings] = useState(HOLDINGS_DEFAULT);
   const [holdingsSource, setHoldingsSource] = useState("seed");
   const [holdingsAsOf, setHoldingsAsOf] = useState({}); // 口座主ごとの最新CSVデータ日付（YYYY-MM-DD）。楽天証券CSVのファイル名から検出。
+  const [riskClassHistory, setRiskClassHistory] = useState(null); // 月ごとのA〜E評価額の記録（実績パフォーマンス「リスククラスの推移」。lib/riskClassHistory.ts）
   const [brokerHoldingHistory, setBrokerHoldingHistory] = useState({}); // 取り込みごとの銘柄別評価額（⑦の前月比・前年末比用）。{ [broker.key]: [{ date, items }] }
   const [brokerSummaries, setBrokerSummaries] = useState({}); // 証券会社スクショ取込の口座サマリー（iDeCoの評価損益・運用利回り・リスクなど）。{ [broker.key]: BrokerSummary }
   const [overrides, setOverrides] = useState({});
@@ -9414,6 +9497,10 @@ export default function DDDashboard() {
         const resB = await storage.get("investment_excel_base");
         if (resB && resB.value) { const { b64, ...meta } = JSON.parse(resB.value); setInvestmentBaseMeta(meta); }
       } catch (e) { /* 自動更新のデータはまだ無い */ }
+      try {
+        const resRc = await storage.get("risk_class_history");
+        if (resRc && resRc.value) setRiskClassHistory(JSON.parse(resRc.value));
+      } catch (e) { /* まだ記録が無い */ }
       try {
         const res10 = await storage.get("trade_history");
         if (res10 && res10.value) setTradeHistory(JSON.parse(res10.value));
@@ -10076,6 +10163,15 @@ export default function DDDashboard() {
   const virtualHoldings = useMemo(() => virtualHoldingsAll.filter((h) => !brokerReplacedLabels.has(h.name)), [virtualHoldingsAll, brokerReplacedLabels]);
   const virtualAggregateLabels = useMemo(() => new Set(virtualHoldingsAll.map((h) => h.name)), [virtualHoldingsAll]);
   const combinedHoldings = useMemo(() => [...holdings, ...virtualHoldings], [holdings, virtualHoldings]);
+  // [リスククラスの推移] 今月のA〜E評価額（A〜E配分乖離と同じ合算済みの保有データ）を記録する。値が変わったときだけ保存（月の最後の値が残る）
+  useEffect(() => {
+    if (!hydrated || holdingsSource === "seed") return;
+    const next = recordMonth(riskClassHistory, localYMD(new Date()).slice(0, 7), amountsByClass(combinedHoldings), new Date().toISOString());
+    if (!next) return;
+    setRiskClassHistory(next);
+    storage.set("risk_class_history", JSON.stringify(next)).then(() => scheduleSyncPush(setSyncOk)).catch(() => { /* storage unavailable */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated, holdingsSource, combinedHoldings, riskClassHistory]);
   const fxRates = useMemo(() => latestUsdJpyRates(investmentPerformance?.series), [investmentPerformance]); // 為替タブの影響額に使う投資収支Excelの月末ドル円
   // 口座別の凡例に表示する口座ごとの最終更新日（YYYY-MM-DD）。
   // ・楽天CSV・スクショ取込で登録した口座：holdings_as_of。記録が無い取込（更新日の保存に対応する前のバージョンで取り込んだ分）は、
@@ -10157,7 +10253,7 @@ export default function DDDashboard() {
       {modal?.type === "ddTable" && <FullScreenModal title="DD毎のA〜E配分表" onClose={() => setModal(null)}><DDTableContent modelRow={d.modelRow} modelRows={d.trackRecord.dynamicModelRows} holdings={holdings} actualHoldings={combinedHoldings} currentDD={d.currentDD} asOfLabel={holdingsDateLabel} lastSyncedLabel={lastSyncedLabel} /></FullScreenModal>}
       {modal?.type === "modelDebug" && <FullScreenModal title="動的配分モデル デバッグビュー" onClose={() => setModal(null)}><ModelDebugContent d={d} dQqq={dQqq} qqqAmplification={qqqAmplification} /></FullScreenModal>}
       {modal?.type === "investmentUpload" && <FullScreenModal title="投資収支Excel アップロード" onClose={() => setModal(null)}><InvestmentUploadModalContent existing={investmentPerformance} onSave={handleSaveInvestmentPerformance} onClose={() => setModal(null)} /></FullScreenModal>}
-      {modal?.type === "investmentPerformance" && <FullScreenModal title="実績パフォーマンス" onClose={() => setModal(null)}><InvestmentPerformanceModalContent tradeHistory={tradeHistory} onSaveTradeHistory={handleSaveTradeHistory} onResetTradeHistory={handleResetTradeHistory} data={investmentPerformance} d={d} dQqq={dQqq} holdings={holdings} holdingsAsOf={holdingsAsOf} brokerHoldingHistory={brokerHoldingHistory} brokerSummaries={brokerSummaries} onOpenUpload={() => setModal({ type: "investmentUpload" })} onReset={() => { if (window.confirm("投資収支データを削除しますか？")) { handleResetInvestmentPerformance(); setModal(null); } }} /></FullScreenModal>}
+      {modal?.type === "investmentPerformance" && <FullScreenModal title="実績パフォーマンス" onClose={() => setModal(null)}><InvestmentPerformanceModalContent tradeHistory={tradeHistory} onSaveTradeHistory={handleSaveTradeHistory} onResetTradeHistory={handleResetTradeHistory} data={investmentPerformance} d={d} dQqq={dQqq} holdings={holdings} holdingsAsOf={holdingsAsOf} brokerHoldingHistory={brokerHoldingHistory} brokerSummaries={brokerSummaries} riskClassHistory={riskClassHistory} onOpenUpload={() => setModal({ type: "investmentUpload" })} onReset={() => { if (window.confirm("投資収支データを削除しますか？")) { handleResetInvestmentPerformance(); setModal(null); } }} /></FullScreenModal>}
       {modal?.type === "rank" && <FullScreenModal title={`${modal.rank}ランクの保有銘柄`} onClose={() => setModal(null)}><RankHoldingsContent rank={modal.rank} holdings={holdings} onEditHolding={handleHoldingFieldEdit} onDeleteHolding={handleDeleteHolding} /></FullScreenModal>}
       {modal?.type === "crash" && <FullScreenModal title={`${crashDisplayName(modal.crash)}（${modal.crash.start} 〜）と現状の比較`} onClose={() => setModal(null)}><CrashModalContent crash={crashPool.find((c) => c.id === modal.crash.id) ?? modal.crash} daysSinceATH={d.daysSinceATH} currentDD={d.currentDD} currentEpisodeCurve={d.currentEpisodeCurve} qqqFull={dQqq?.FULL ?? null} goldFull={goldSeries} allCrashes={historicalCrashes} onJump={(c) => setModal({ type: "crash", crash: c })} /></FullScreenModal>}
       {modal?.type === "ddChart" && <FullScreenModal title={chartSourceTitle(chartSource)} onClose={() => setModal(null)}><DDChartModalContent initialTab={chartTab} chartData={chartData} rangeDays={rangeDays} d={d} hidden={hidden} toggle={toggle} period={period} setPeriod={setPeriod} periodStats={periodStats} historicalCrashes={historicalCrashes} selectedCrash={selectedCrash} onSelectCrash={handleSelectCrash} comparisonData={comparisonData} hiddenCrash={hiddenCrash} toggleCrash={toggleCrash} crashLegendItems={crashLegendItems} dQqq={dQqq} qqqChartData={qqqChartData} qqqRangeDays={qqqRangeDays} qqqPeriodStats={qqqPeriodStats} goldView={goldView} sourceViews={sourceViews} chartSources={chartSources} onToggleChartSource={toggleChartSource} yearCompare={yearCompare} setYearCompare={setYearCompare} /></FullScreenModal>}

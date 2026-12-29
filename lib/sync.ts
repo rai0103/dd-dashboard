@@ -27,6 +27,8 @@ export const SYNC_KEYS = [
   "trial_purchases",
   // 投資収支Excelの自動更新：月ごとの入力（楽天CSV・スクショ・手入力）。ひな形のExcel（investment_excel_base）はPCだけに置くため同期しない
   "investment_month_inputs",
+  // 実績パフォーマンス「リスククラスの推移」：月ごとのA〜E評価額の記録（lib/riskClassHistory.ts）
+  "risk_class_history",
 ] as const;
 
 const SYNC_API_URL = "https://stock-prices.shinichiogasawara0103.workers.dev/sync";

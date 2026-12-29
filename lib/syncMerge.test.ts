@@ -66,3 +66,13 @@ test("取引履歴：両端末で別々に取り込んだ取引は取引キー�
   assert.deepEqual(merged.trades.map((t: { key: string }) => t.key), ["a", "b", "c"]);
   assert.equal(merged.updatedAt, "2026-10-03");
 });
+
+test("リスククラスの推移の記録：月ごとにマージし、同じ月を両方で記録したら後に記録したほう", () => {
+  const r = (A: number, at: string) => ({ A, B: 0, C: 0, D: 0, E: 0, at });
+  const base = { risk_class_history: J({ "2026-11": r(1, "2026-11-30T00:00:00Z") }) };
+  const local = { risk_class_history: J({ "2026-11": r(1, "2026-11-30T00:00:00Z"), "2026-12": r(5, "2026-12-29T10:00:00Z") }) };
+  const server = { risk_class_history: J({ "2026-11": r(1, "2026-11-30T00:00:00Z"), "2026-12": r(6, "2026-12-29T11:00:00Z") }) };
+  const m = JSON.parse(mergeSyncData(base, local, server).risk_class_history);
+  assert.deepEqual(Object.keys(m).sort(), ["2026-11", "2026-12"]);
+  assert.equal(m["2026-12"].A, 6);
+});

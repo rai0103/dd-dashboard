@@ -1,0 +1,124 @@
+// 実績パフォーマンス「リスククラス（A〜E）の推移」：月ごとのクラス別評価額（純関数）。
+//
+// 月ごとの値は次の順で決める：
+//   ①記録：ダッシュボードを開いたときに、その月のクラス別評価額（A〜E配分乖離と同じ合算済みの保有データ）を
+//     risk_class_history に保存している。月の最後に開いたときの値が残る（＝その月の最新の値）。
+//   ②推定：記録の無い過去の月は、投資収支Excelの口座別評価額（月末）を、口座ごとのクラスの内訳で分けて求める。
+//     ・楽天証券など銘柄ごとのデータがある口座は、いまの保有銘柄のクラスの内訳（同じ月にスクショ取込の記録があれば、その月の内訳）
+//     ・銘柄の内訳が無い口座（moomoo・Coin Check・iDeCo・大和コネクト）は、その口座に決めてあるクラス
+//     いまのクラスの内訳を過去にも当てはめるため、売買で内訳が変わった月は実際と違う（画面では「推定」と分けて表示する）。
+// このファイルは外部importを持たないため、`node --test` から直接実行できる。
+
+export const RISK_CLASSES = ["A", "B", "C", "D", "E"] as const;
+export type RiskClass = (typeof RISK_CLASSES)[number];
+export type ClassValues = Record<RiskClass, number>;
+export interface RecordedMonth extends ClassValues { at: string }
+export type RiskClassHistory = Record<string, RecordedMonth>; // { "YYYY-MM": { A..E（円）, at（保存した日時） } }
+export interface ClassHolding { name: string; rank: string; amount: number; owner?: string }
+export interface MonthRow { month: string; values: ClassValues; total: number; source: "recorded" | "estimated" }
+
+const zero = (): ClassValues => ({ A: 0, B: 0, C: 0, D: 0, E: 0 });
+const isClass = (r: string): r is RiskClass => (RISK_CLASSES as readonly string[]).includes(r);
+
+// 保有銘柄の口座主（lib/owners.ts）→ 投資収支Excelの口座名
+const OWNER_TO_ACCOUNT: Record<string, string> = {
+  "楽天(saki)": "楽天証券（私＋妻）", "楽天(shin)": "楽天証券（私＋妻）",
+  moomoo: "moomoo証券", "moomoo証券": "moomoo証券",
+  "大和コネクト証券": "大和コネクト証券", iDeCo: "iDeCo", "Coin Check": "Coin Check",
+};
+export const RAKUTEN_ACCOUNT = "楽天証券（私＋妻）";
+/** 口座主が無い・対応表に無い保有銘柄は、楽天証券（CSVの取り込み）として扱う */
+export function excelAccountOf(owner?: string): string {
+  return (owner && OWNER_TO_ACCOUNT[owner]) || RAKUTEN_ACCOUNT;
+}
+
+/** 評価額 → 割合（合計1）。評価額が無ければ null */
+export function toShares(v: ClassValues): ClassValues | null {
+  const t = RISK_CLASSES.reduce((s, c) => s + Math.max(0, v[c]), 0);
+  if (!(t > 0)) return null;
+  const o = zero();
+  for (const c of RISK_CLASSES) o[c] = Math.max(0, v[c]) / t;
+  return o;
+}
+
+/** 口座ごとのクラスの内訳（割合）。aggregateNames：Excel由来の口座合計の行（口座名そのもの）は内訳に数えない */
+export function classMixByAccount(holdings: ClassHolding[], skipNames: Set<string> = new Set()): Record<string, ClassValues> {
+  const sums: Record<string, ClassValues> = {};
+  for (const h of holdings) {
+    if (!isClass(h.rank) || !Number.isFinite(h.amount) || skipNames.has(h.name)) continue;
+    const a = excelAccountOf(h.owner);
+    (sums[a] ??= zero())[h.rank] += h.amount;
+  }
+  const out: Record<string, ClassValues> = {};
+  for (const [a, v] of Object.entries(sums)) { const s = toShares(v); if (s) out[a] = s; }
+  return out;
+}
+
+/** スクショ取込の記録（{ 口座名, 日付, 銘柄→評価額 }）を、月ごとの口座の内訳にする。銘柄のクラスは rankOf（いまの保有銘柄の分類） */
+export function snapshotMixes(snaps: { account: string; date: string; items: Record<string, number> }[], rankOf: (name: string) => string | undefined): Record<string, Record<string, ClassValues>> {
+  const out: Record<string, Record<string, ClassValues>> = {};
+  const sorted = [...snaps].sort((a, b) => a.date.localeCompare(b.date)); // 同じ月は後の取込を使う
+  for (const s of sorted) {
+    const v = zero();
+    for (const [name, amt] of Object.entries(s.items || {})) { const r = rankOf(name); if (r && isClass(r) && Number.isFinite(amt)) v[r] += amt; }
+    const sh = toShares(v);
+    if (sh) (out[s.account] ??= {})[s.date.slice(0, 7)] = sh;
+  }
+  return out;
+}
+
+/**
+ * 月ごとのクラス別評価額。
+ * accountSeries：投資収支Excelの口座別評価額（月末）。mixes：口座ごとのいまの内訳。fixedRank：内訳の無い口座のクラス。
+ * monthMixes：月ごとの内訳（スクショ取込の記録）。recorded：記録した月（推定より優先）
+ */
+export function monthlyClassRows(o: {
+  accountSeries: { date: string; accounts: Record<string, number | null> }[];
+  mixes: Record<string, ClassValues>;
+  fixedRank: Record<string, string>;
+  monthMixes?: Record<string, Record<string, ClassValues>>;
+  recorded?: RiskClassHistory | null;
+}): MonthRow[] {
+  const rows = new Map<string, MonthRow>();
+  for (const p of o.accountSeries || []) {
+    const month = String(p.date || "").slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(month)) continue;
+    const v = zero();
+    let any = false;
+    for (const [acct, raw] of Object.entries(p.accounts || {})) {
+      const amt = Number(raw);
+      if (raw == null || !Number.isFinite(amt) || amt === 0) continue;
+      const mix = o.monthMixes?.[acct]?.[month] ?? o.mixes[acct] ?? (isClass(o.fixedRank[acct] ?? "") ? { ...zero(), [o.fixedRank[acct]]: 1 } as ClassValues : null);
+      if (!mix) continue;
+      for (const c of RISK_CLASSES) v[c] += amt * mix[c];
+      any = true;
+    }
+    if (any) rows.set(month, { month, values: v, total: RISK_CLASSES.reduce((s, c) => s + v[c], 0), source: "estimated" });
+  }
+  for (const [month, r] of Object.entries(o.recorded || {})) {
+    if (!/^\d{4}-\d{2}$/.test(month) || !r) continue;
+    const v = zero();
+    for (const c of RISK_CLASSES) v[c] = Number(r[c]) || 0;
+    const total = RISK_CLASSES.reduce((s, c) => s + v[c], 0);
+    if (total > 0) rows.set(month, { month, values: v, total, source: "recorded" });
+  }
+  return [...rows.values()].sort((a, b) => a.month.localeCompare(b.month));
+}
+
+/** その月の記録を足す・更新する。値が変わらなければ null（保存しない） */
+export function recordMonth(history: RiskClassHistory | null | undefined, month: string, amounts: ClassValues, at: string): RiskClassHistory | null {
+  const v = zero();
+  for (const c of RISK_CLASSES) v[c] = Math.round(Number(amounts[c]) || 0);
+  if (!(RISK_CLASSES.reduce((s, c) => s + v[c], 0) > 0)) return null;
+  const cur = history?.[month];
+  if (cur && RISK_CLASSES.every((c) => Math.round(Number(cur[c]) || 0) === v[c])) return null;
+  return { ...(history ?? {}), [month]: { ...v, at } };
+}
+
+/** グラフ用：各月の値を構成比（%）にする */
+export function toPercentRow(r: MonthRow): ClassValues {
+  const o = zero();
+  if (!(r.total > 0)) return o;
+  for (const c of RISK_CLASSES) o[c] = (r.values[c] / r.total) * 100;
+  return o;
+}

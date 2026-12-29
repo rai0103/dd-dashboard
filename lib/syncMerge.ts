@@ -6,7 +6,7 @@
 export type SyncData = Record<string, string>;
 
 // 項目（オブジェクトのキー）単位で3-wayマージするキー
-const MAP_KEYS = new Set(["holdings_as_of", "broker_summaries", "broker_holding_history", "classification_overrides", "category_default_ranks", "fixed_positions", "investment_month_inputs"]);
+const MAP_KEYS = new Set(["holdings_as_of", "broker_summaries", "broker_holding_history", "classification_overrides", "category_default_ranks", "fixed_positions", "investment_month_inputs", "risk_class_history"]);
 // 日付ごとの配列を日付単位でマージするキー
 const DATE_SERIES_KEYS = new Set(["voo_price_history", "spy_voo_price_history"]);
 
@@ -27,6 +27,7 @@ function resolveMapEntry(key: string, l: any, s: any): any {
   if (s === undefined) return l;
   if (key === "holdings_as_of") return String(s) > String(l) ? s : l;
   if (key === "broker_summaries") return String(s?.importedAt ?? "") > String(l?.importedAt ?? "") ? s : l;
+  if (key === "risk_class_history") return String(s?.at ?? "") > String(l?.at ?? "") ? s : l; // 同じ月は、後に記録したほう
   return l;
 }
 

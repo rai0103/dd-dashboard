@@ -1,0 +1,57 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { classMixByAccount, monthlyClassRows, recordMonth, snapshotMixes, excelAccountOf, toPercentRow } from "./riskClassHistory.ts";
+
+const holdings = [
+  { name: "VOO", rank: "C", amount: 600, owner: "楽天(shin)" },
+  { name: "QQQ", rank: "D", amount: 300, owner: "楽天(saki)" },
+  { name: "現金", rank: "A", amount: 100 },
+  { name: "TSLA", rank: "D", amount: 50, owner: "moomoo" },
+  { name: "SOXL", rank: "E", amount: 50, owner: "moomoo" },
+  { name: "その他", rank: "X", amount: 999, owner: "楽天(shin)" },
+];
+
+test("口座主→投資収支Excelの口座名（不明は楽天証券）", () => {
+  assert.equal(excelAccountOf("楽天(saki)"), "楽天証券（私＋妻）");
+  assert.equal(excelAccountOf("moomoo"), "moomoo証券");
+  assert.equal(excelAccountOf(undefined), "楽天証券（私＋妻）");
+  assert.equal(excelAccountOf("Coin Check"), "Coin Check");
+});
+
+test("口座ごとの内訳（A〜E以外は数えない）", () => {
+  const m = classMixByAccount(holdings);
+  assert.deepEqual(m["楽天証券（私＋妻）"], { A: 0.1, B: 0, C: 0.6, D: 0.3, E: 0 });
+  assert.deepEqual(m["moomoo証券"], { A: 0, B: 0, C: 0, D: 0.5, E: 0.5 });
+});
+
+test("推定：口座別評価額×内訳、内訳の無い口座は決めてあるクラス。記録した月は記録を優先", () => {
+  const accountSeries = [
+    { date: "2026-09-30", accounts: { "楽天証券（私＋妻）": 1000, "moomoo証券": 200, "iDeCo": 100, "Coin Check": null } },
+    { date: "2026-10-31", accounts: { "楽天証券（私＋妻）": 2000, "moomoo証券": 0, "iDeCo": 100, "Coin Check": 50 } },
+    { date: "2026-11-30", accounts: { "楽天証券（私＋妻）": 2000 } },
+  ];
+  const rows = monthlyClassRows({
+    accountSeries, mixes: classMixByAccount(holdings), fixedRank: { "moomoo証券": "D", "iDeCo": "B", "Coin Check": "E" },
+    recorded: { "2026-11": { A: 1, B: 2, C: 3, D: 4, E: 0, at: "x" }, "2026-12": { A: 10, B: 0, C: 30, D: 0, E: 0, at: "y" } },
+  });
+  assert.deepEqual(rows.map((r) => [r.month, r.source, Math.round(r.total)]), [["2026-09", "estimated", 1300], ["2026-10", "estimated", 2150], ["2026-11", "recorded", 10], ["2026-12", "recorded", 40]]);
+  assert.deepEqual(rows[0].values, { A: 100, B: 100, C: 600, D: 300 + 100, E: 100 });
+  assert.deepEqual(rows[1].values, { A: 200, B: 100, C: 1200, D: 600, E: 50 });
+  assert.deepEqual(toPercentRow(rows[3]), { A: 25, B: 0, C: 75, D: 0, E: 0 });
+});
+
+test("スクショ取込の記録がある月は、その月の内訳を使う", () => {
+  const mm = snapshotMixes([{ account: "moomoo証券", date: "2026-09-15", items: { TSLA: 100, SOXL: 300 } }, { account: "moomoo証券", date: "2026-09-28", items: { TSLA: 100 } }], (n) => ({ TSLA: "D", SOXL: "E" } as any)[n]);
+  assert.deepEqual(mm["moomoo証券"]["2026-09"], { A: 0, B: 0, C: 0, D: 1, E: 0 });
+  const rows = monthlyClassRows({ accountSeries: [{ date: "2026-09-30", accounts: { "moomoo証券": 200 } }], mixes: classMixByAccount(holdings), fixedRank: {}, monthMixes: mm });
+  assert.deepEqual(rows[0].values, { A: 0, B: 0, C: 0, D: 200, E: 0 });
+});
+
+test("記録：値が変わらなければ保存しない、0円は保存しない", () => {
+  const v = { A: 1.4, B: 2, C: 3, D: 4, E: 5 };
+  const h1 = recordMonth(null, "2026-12", v, "t1");
+  assert.deepEqual(h1, { "2026-12": { A: 1, B: 2, C: 3, D: 4, E: 5, at: "t1" } });
+  assert.equal(recordMonth(h1, "2026-12", v, "t2"), null);
+  assert.equal(recordMonth(h1, "2026-12", { A: 0, B: 0, C: 0, D: 0, E: 0 }, "t3"), null);
+  assert.equal(recordMonth(h1, "2026-12", { ...v, E: 6 }, "t4")!["2026-12"].at, "t4");
+});
