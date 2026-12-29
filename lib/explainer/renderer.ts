@@ -105,7 +105,9 @@ export class ExplainerRenderer {
   private full() { return this.cfg.layout === 'full'; }
   private th() { return THEMES[this.cfg.theme ?? 'standard'] ?? THEMES.standard; }
   /** 見出し・字幕・目次バーを出す横幅（長尺で人物を出すときは人物の領域を除く） */
-  private mainW() { return this.cfg.format === 'long' ? (this.full() ? LONG.W : LONG.colX) : this.LW; }
+  /** [動画パック] スライドの場面を描いている間は、字幕・進み具合の帯を画面の横いっぱいに出す */
+  private slideMode = false;
+  private mainW() { return this.slideMode ? this.LW : this.cfg.format === 'long' ? (this.full() ? LONG.W : LONG.colX) : this.LW; }
   private vis() { return this.cfg.format === 'long' ? (this.full() ? LONG_VIS_FULL : LONG_VIS) : (this.full() ? SHORT_VIS_FULL : SHORT_VIS); }
 
   setDurations(d: number[]): void { if (d.length === this.cfg.scenes.length) this.durs = d.slice(); }
@@ -250,7 +252,8 @@ export class ExplainerRenderer {
     const lines = wrap(c, line, W - (long ? 60 : 50), size, true).slice(0, 2);
     const lh = size * 1.32;
     const bh = lines.length * lh + (long ? 14 : 22);
-    const by = long ? this.LH - 18 - bh : (this.full() ? 812 : 600);
+    // スライドの場面：長尺は画面の下端（スライドは帯の分だけ小さく置く）、ショートはYouTubeの題名・ボタンに隠れない高さ（下から約14%より上）
+    const by = this.slideMode ? (long ? this.LH - 10 - bh : 830 - bh) : long ? this.LH - 18 - bh : (this.full() ? 812 : 600);
     c.save();
     c.globalAlpha *= fade;
     rr(c, long ? 16 : 14, by, W - (long ? 32 : 28), bh, 10);
@@ -278,6 +281,7 @@ export class ExplainerRenderer {
     const p = clamp01(t / dur);
     const last = i === this.durs.length - 1;
     const fadeIn = clamp01(t / 0.35), fadeOut = last ? 1 : clamp01((dur - t) / 0.3);
+    if (sc.visual.kind === 'slide') { this.drawSlide(i, t, gt, p, fadeIn); return; }
     // 白いスライド（レポート）は、グラフの色の意味がぶれないよう強調色を1色（緑）に固定する
     const accent = this.th().light ? PALETTE[0] : PALETTE[sc.chapter % PALETTE.length];
 
@@ -317,6 +321,68 @@ export class ExplainerRenderer {
     this.titleBar(sc, sc.chapter);
     this.subtitle(sc, i, t, Math.min(fadeIn, fadeOut));
     this.chapterBar(gt);
+    c.globalAlpha = 1;
+  }
+
+  // ---- [動画パック] スライド画像を画面いっぱいに出す場面 ----
+  private edgeColors = new Map<HTMLImageElement, string>();
+  /** 画像の左上の色（スライドの周りの余白をその色で埋めて、枠が見えないようにする） */
+  private edgeColor(img: HTMLImageElement): string {
+    const hit = this.edgeColors.get(img);
+    if (hit) return hit;
+    let col = '#ffffff';
+    try {
+      const cv = document.createElement('canvas'); cv.width = 4; cv.height = 4;
+      const cx = cv.getContext('2d', { willReadFrequently: true } as any) as CanvasRenderingContext2D | null;
+      if (cx) {
+        cx.drawImage(img, 0, 0, 8, 8, 0, 0, 4, 4);
+        const d = cx.getImageData(0, 0, 1, 1).data;
+        col = `rgb(${d[0]},${d[1]},${d[2]})`;
+      }
+    } catch { /* 読めなければ白 */ }
+    this.edgeColors.set(img, col);
+    return col;
+  }
+  private slideImage(sc: ExplainerScene | undefined): HTMLImageElement | null {
+    const img = sc && sc.visual.kind === 'slide' && sc.imageId ? this.cfg.images?.[sc.imageId] ?? null : null;
+    return img && img.complete && img.naturalWidth ? img : null;
+  }
+  /** スライドを置く枠（長尺で字幕を出すときは、下に字幕の帯の分をあける） */
+  private slideBox(img: HTMLImageElement, p: number) {
+    const long = this.cfg.format === 'long';
+    const reserve = this.cfg.showSubtitles && long ? 50 : 0; // ショートは全面に置き、字幕はスライドの空いた所（下から約14〜24%）に重ねる
+    const W = this.LW, H = this.LH - reserve;
+    const z = 1 + 0.015 * p; // ゆっくり寄る（上の中央を基準に）
+    const s = Math.min(W / img.naturalWidth, H / img.naturalHeight) * z;
+    const dw = img.naturalWidth * s, dh = img.naturalHeight * s;
+    const baseH = img.naturalHeight * (s / z);
+    return { x: (W - dw) / 2, y: (H - baseH) / 2 - (dh - baseH) * 0.2, w: dw, h: dh };
+  }
+  private drawSlide(i: number, t: number, gt: number, p: number, fadeIn: number) {
+    const c = this.ctx;
+    const sc = this.cfg.scenes[i];
+    const img = this.slideImage(sc);
+    const prevSc = i > 0 ? this.cfg.scenes[i - 1] : undefined;
+    const prev = fadeIn < 1 ? this.slideImage(prevSc) : null;
+    c.fillStyle = img ? this.edgeColor(img) : '#ffffff';
+    c.fillRect(0, 0, this.LW, this.LH);
+    // 前のスライドから重ねて切り替える（クロスフェード）
+    if (prev) { const b = this.slideBox(prev, 1); c.drawImage(prev, b.x, b.y, b.w, b.h); }
+    if (img) {
+      const b = this.slideBox(img, p);
+      c.save(); c.globalAlpha = prev ? ease(fadeIn) : Math.max(0.0001, ease(fadeIn));
+      c.drawImage(img, b.x, b.y, b.w, b.h);
+      c.restore();
+    } else {
+      font(c, this.cfg.format === 'long' ? 22 : 26, true);
+      c.fillStyle = '#64748b'; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText('スライドの画像がありません', this.LW / 2, this.LH / 2);
+    }
+    this.slideMode = true;
+    try {
+      this.subtitle(sc, i, t, 1);
+      this.chapterBar(gt);
+    } finally { this.slideMode = false; }
     c.globalAlpha = 1;
   }
 

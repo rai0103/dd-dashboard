@@ -918,6 +918,15 @@ const drawImage: Draw = (c, sc, e) => {
   if (label.length) creditLines(c, e, label, 'top', true);
 };
 
+/** [動画パック] スライド画像（全体を表示）。動画では renderer.ts が画面いっぱいに描く。ここは構成リスト等の小さな表示用 */
+const drawSlideImage: Draw = (c, sc, e) => {
+  const img = e.image;
+  if (!img || !img.complete || !img.naturalWidth) { drawTextSlide(c, sc, e); return; }
+  const s = Math.min(e.W / img.naturalWidth, e.H / img.naturalHeight);
+  const dw = img.naturalWidth * s, dh = img.naturalHeight * s;
+  c.drawImage(img, (e.W - dw) / 2, (e.H - dh) / 2, dw, dh);
+};
+
 const drawPoint: Draw = (c, sc, e) => {
   const v = sc.visual, cx = e.W / 2;
   const icon = v.items[0]?.icon;
@@ -1670,7 +1679,7 @@ const drawDdHistory: Draw = (c, sc, e) => {
 const DRAWERS: Record<string, Draw> = {
   title: drawTitle, chapter: drawChapter, keyword: drawKeyword, points: drawPoints, number: drawNumber,
   bar: drawBar, line: drawLine, donut: drawDonut, timeline: drawTimeline, flow: drawFlow, compare: drawCompare,
-  cycle: drawCycle, illustration: drawIllustration, image: drawImage, point: drawPoint, qa: drawQa,
+  cycle: drawCycle, illustration: drawIllustration, image: drawImage, slide: drawSlideImage, point: drawPoint, qa: drawQa,
   summary: drawSummary, cta: drawCta, sources: drawSources,
   yearCompare: drawOverlay, // [Stage E-9]
   branch: drawBranch, histogram: drawHistogram, distribution: drawDistribution, // [Stage E-10]

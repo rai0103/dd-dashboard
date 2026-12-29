@@ -19,6 +19,8 @@ import { shortDurations, shortRateFor, SHORT_SAFE_SEC, SHORT_MAX_SEC } from "@/l
 import { slotSettings, removeKeywordFromSlot, prefersToday } from "@/lib/explainer/draftSlots";
 import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
+import NotePackLoader from "@/components/NotePackLoader";
+import { chapterStamps, withChapterStamps } from "@/lib/explainer/videoPack";
 import LowPolyModal from "@/components/LowPolyModal";
 import { blurImage } from "@/lib/explainer/blur";
 import { lowPolyImage } from "@/lib/explainer/lowPoly";
@@ -76,6 +78,7 @@ const KIND_LABEL = {
   yearCompare: "年比較グラフ", // [Stage E-9] 株式情報モードのみ使う
   branch: "分岐図", histogram: "ヒストグラム", distribution: "分布（ドット）", groupedBar: "グループ棒グラフ", // [Stage E-10〜13]
   fan: "重ね描き＋レンジ", zoomLine: "年初来→直近ズーム", butterfly: "バタフライ", ddHistory: "DDの推移（暴落）", // [Stage E-16] 固定場面専用
+  slide: "スライド（全画面）", // [動画パック] note記事のスライド画像
 };
 // [Stage E-17] 制作者がナレーションを直した記録（次回以降の台本生成に反映する）。
 // fixed：実データの固定場面ごと（fixedKey→直す前の自動生成文・直した後の文・その読み上げ文）。数値は毎回変わるので、
@@ -1235,6 +1238,16 @@ export default function ExplainerStudio() {
   const loadProjectFile = async (file) => {
     try { const v = JSON.parse(await file.text()); if (v?.version !== 1 || !Array.isArray(v.longScenes)) throw new Error("形式が違います"); setProject(v); setTopic(v.topic || ""); setInputOpen(false); setSeekPos(0); }
     catch (e) { alert(`読み込めませんでした：${e.message}`); }
+  };
+  // [動画パック] note記事の動画パックから作った台本を開く（画像はNotePackLoaderが画像ライブラリに保存済み）。
+  // パックの読み方は、まだ辞書に無い語だけ足す（制作者が覚えさせた読みを上書きしない）
+  const loadNotePack = async ({ project: p, dict }) => {
+    await refreshImages();
+    const known = new Set(getReadingDict().map((e) => e.word).filter(Boolean));
+    const add = (dict || []).filter((e) => !known.has(e.word));
+    if (add.length) { add.forEach((e) => upsertReading(e)); saveReadingDict(getTtsBaseUrl); }
+    setProject(p); setTopic(p.topic || ""); setFormat("long"); setInputOpen(false);
+    setSeekPos(0); setCurrentSceneIdx(0); setSceneDurs([]); setNarrMeasure(null);
   };
 
   // ---------------- 構成（並べ替え・削除・AIで追加） ----------------
@@ -2478,10 +2491,15 @@ export default function ExplainerStudio() {
   const [exportWithShort, setExportWithShort] = useState(() => { try { return localStorage.getItem("explainer-export-with-short") !== "0"; } catch { return true; } });
   useEffect(() => { try { localStorage.setItem("explainer-export-with-short", exportWithShort ? "1" : "0"); } catch { /* ignore */ } }, [exportWithShort]);
   const [exportStage, setExportStage] = useState("");
-  const descriptionFor = (fmt) => {
+  const descriptionFor = (fmt, timing = null) => {
     const list = (fmt === "short" ? project.shortScenes : project.longScenes) || [];
     const ids = Array.from(new Set(list.map((s) => s.imageId).filter(Boolean)));
     const credits = ids.map((id) => images.find((im) => im.id === id)?.credit).filter(Boolean);
+    // [動画パック] 参考情報の欄は使わない。長尺は、録画で測った場面の長さから章の目次（0:00 はじめに…）を入れる
+    if (project.notePack) {
+      const text = buildDescription(project, [], fmt === "short", []);
+      return fmt === "long" && timing?.durs ? withChapterStamps(text, chapterStamps(list, (project.chapters || []).map((c) => c.title), timing.durs)) : text;
+    }
     return buildDescription(project, urlList, fmt === "short", credits);
   };
   // 1本分（長尺またはショート）を録画して、保存するファイル（動画・サムネ・概要欄）を返す。onProgress(0〜1)
@@ -2582,7 +2600,7 @@ export default function ExplainerStudio() {
       if (designed?.blob) files.push({ name: `${names.thumb}.${designed.ext}`, blob: designed.blob });
       else if (thumbBlob) files.push({ name: `${names.thumb}.png`, blob: thumbBlob });
       const tags = project.youtube.tags || [];
-      files.push({ name: `${names.thumb}_概要欄.txt`, blob: new Blob(["﻿" + descriptionText(names.title, descriptionFor(fmt), tags)], { type: "text/plain;charset=utf-8" }) });
+      files.push({ name: `${names.thumb}_概要欄.txt`, blob: new Blob(["﻿" + descriptionText(names.title, descriptionFor(fmt, pr), tags)], { type: "text/plain;charset=utf-8" }) });
       return { files, names, failed: pr.failed, webm: ext === "webm", shortNote, seconds: pr.total };
     } finally {
       if (handle) { try { await handle.stop(); } catch (e2) { /* ignore */ } }
@@ -3135,6 +3153,7 @@ export default function ExplainerStudio() {
             <button onClick={suspendAndSave} disabled={suspendBusy || isExporting} title="進行中の処理（台本の作成・検索・プレビュー）を止めて、今の状態を保存します。機能の追加で起動し直すときや、長く作業を中断するときに押してください（次に開くと、見ていた場面から再開します）" className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={{ ...btn("primary"), opacity: suspendBusy || isExporting ? 0.5 : 1 }}><Pause size={11} /> {suspendBusy ? "保存中…" : "作業を中断して保存"}</button>
             {project && <button onClick={saveProjectFile} className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={btn()}><Download size={11} /> 台本を保存</button>}
             <button onClick={handleReset} disabled={genBusy || isExporting} title="テーマ・参考情報・台本を消して、新しい動画を作り始めます（声・アバター等の設定は残ります）" className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={{ ...btn(), color: C.amber, borderColor: C.amber + "88", opacity: genBusy || isExporting ? 0.5 : 1 }}><Plus size={11} /> 新しい動画を作る</button>
+            <NotePackLoader disabled={genBusy || isExporting} hasProject={!!project} onLoaded={loadNotePack} />
             <label className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={btn()}><Upload size={11} /> 台本を開く
               <input type="file" accept="application/json,.json" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) loadProjectFile(f); }} />
             </label>

@@ -1,0 +1,98 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { deflateRawSync } from 'node:zlib';
+import { readZip, loadPackFiles, parseVideoPack, buildPackProject, chapterIndexes, chapterStamps, withChapterStamps, formatStamp, dictEntries, toHiragana } from './videoPack.ts';
+
+// 小さなzipを組み立てる（stored／deflate）
+function makeZip(files: Record<string, string>, deflate = true): Uint8Array {
+  const enc = new TextEncoder();
+  const locals: Uint8Array[] = [], centrals: Uint8Array[] = [];
+  let off = 0;
+  for (const [name, body] of Object.entries(files)) {
+    const nb = enc.encode(name), raw = enc.encode(body);
+    const data = deflate ? new Uint8Array(deflateRawSync(raw)) : raw;
+    const lh = new Uint8Array(30 + nb.length); const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true); lv.setUint16(6, 0x800, true); lv.setUint16(8, deflate ? 8 : 0, true);
+    lv.setUint32(18, data.length, true); lv.setUint32(22, raw.length, true); lv.setUint16(26, nb.length, true); lh.set(nb, 30);
+    const ch = new Uint8Array(46 + nb.length); const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true); cv.setUint16(8, 0x800, true); cv.setUint16(10, deflate ? 8 : 0, true);
+    cv.setUint32(20, data.length, true); cv.setUint32(24, raw.length, true); cv.setUint16(28, nb.length, true); cv.setUint32(42, off, true); ch.set(nb, 46);
+    locals.push(lh, data); centrals.push(ch); off += lh.length + data.length;
+  }
+  const cdSize = centrals.reduce((a, b) => a + b.length, 0);
+  const end = new Uint8Array(22); const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, centrals.length, true); ev.setUint16(10, centrals.length, true); ev.setUint32(12, cdSize, true); ev.setUint32(16, off, true);
+  const all = [...locals, ...centrals, end]; const out = new Uint8Array(all.reduce((a, b) => a + b.length, 0));
+  let p = 0; for (const a of all) { out.set(a, p); p += a.length; }
+  return out;
+}
+
+const vj = {
+  version: 1, title: 'テスト動画', description: '1段落目\n続き\n\n2段落目', tags: ['#S&P500', '米国株'], thumbnailText: 'サムネ',
+  slides: [
+    { file: 'slides/01.png', chapter: 'はじめに', narration: 'こんにちは。' },
+    { file: 'slides/02.png', chapter: '結論', narration: '結論です。' },
+    { file: 'slides/03.png', chapter: '結論', narration: '続きです。' },
+    { file: 'slides/04.png', chapter: 'まとめ', narration: 'まとめです。' },
+  ],
+  short: { file: 'short/01.png', narration: 'ショートです。' },
+  dict: [{ word: 'S&P500', reading: 'エスアンドピーごひゃく' }, { word: 'ナスダック', reading: 'ナスダック' }, { word: '終値', reading: 'おわりね' }],
+};
+
+test('zipを読み、1段フォルダの中のvideo.jsonでもそろえて読める（stored・deflate）', async () => {
+  for (const deflate of [true, false]) {
+    const files: Record<string, string> = { 'pack/video.json': JSON.stringify(vj), 'pack/short/01.png': 'x' };
+    vj.slides.forEach((s, i) => { files[`pack/${i === 0 ? s.file.toUpperCase() : s.file}`] = 'img'; }); // 大文字・小文字の違いは吸収する
+    const z = await readZip(makeZip(files, deflate));
+    assert.equal(new TextDecoder().decode(z.get('pack/video.json')), JSON.stringify(vj));
+    const { pack, files: f } = await loadPackFiles(z);
+    assert.equal(pack.slides.length, 4);
+    assert.ok(f.has(pack.slides[0].file));
+    assert.equal(pack.tags[0], 'S&P500');
+  }
+});
+
+test('画像が足りないときは名前を挙げてエラー', async () => {
+  const z = await readZip(makeZip({ 'video.json': JSON.stringify(vj), 'slides/01.png': 'a' }));
+  await assert.rejects(loadPackFiles(z), /slides\/02\.png/);
+});
+
+test('video.jsonの誤りを並べる', () => {
+  assert.throws(() => parseVideoPack({ version: 2, slides: [{ file: '', narration: '' }] }), /version[\s\S]*title[\s\S]*file[\s\S]*narration/);
+});
+
+test('章：同じ名前の連続は1つの章、場面に章番号', () => {
+  const { titles, idx } = chapterIndexes(vj.slides);
+  assert.deepEqual(titles, ['はじめに', '結論', 'まとめ']);
+  assert.deepEqual(idx, [0, 1, 1, 2]);
+});
+
+test('台本：スライド1枚＝1場面、ショート1場面、人物なし', () => {
+  const pack = parseVideoPack(vj);
+  const p = buildPackProject(pack, { slides: ['a', 'b', 'c', 'd'], short: 's' }, 1000);
+  assert.equal(p.longScenes.length, 4);
+  assert.equal(p.longScenes[1].visual.kind, 'slide');
+  assert.equal(p.longScenes[1].imageId, 'b');
+  assert.equal(p.longScenes[2].chapter, 1);
+  assert.equal(p.shortScenes[0].imageId, 's');
+  assert.equal(p.avatar, false);
+  assert.equal(p.notePack, true);
+  assert.equal(p.youtube.title, 'テスト動画');
+  assert.deepEqual(p.chapters.map((c) => c.title), ['はじめに', '結論', 'まとめ']);
+});
+
+test('読み方：カタカナはひらがなに、語と同じ読みは除く', () => {
+  assert.equal(toHiragana('エスアンドピーごひゃく'), 'えすあんどぴーごひゃく');
+  const d = dictEntries(parseVideoPack(vj));
+  assert.deepEqual(d.map((x) => [x.word, x.reading]), [['S&P500', 'えすあんどぴーごひゃく'], ['終値', 'おわりね']]);
+});
+
+test('概要欄の章：0:00から、10秒未満の章はまとめ、3つ未満なら出さない', () => {
+  const scenes = [{ chapter: 0 }, { chapter: 1 }, { chapter: 1 }, { chapter: 2 }, { chapter: 3 }];
+  const titles = ['はじめに', '結論', '過去の例', 'まとめ'];
+  assert.deepEqual(chapterStamps(scenes, titles, [20, 30, 40, 65, 15]), ['0:00 はじめに', '0:20 結論', '1:30 過去の例', '2:35 まとめ']);
+  assert.deepEqual(chapterStamps(scenes, titles, [20, 30, 40, 5, 15]), ['0:00 はじめに', '0:20 結論', '1:35 まとめ']);
+  assert.deepEqual(chapterStamps([{ chapter: 0 }, { chapter: 1 }], titles, [20, 20]), []);
+  assert.equal(formatStamp(3725), '1:02:05');
+  assert.equal(withChapterStamps('1段落目\n続き\n\n2段落目', ['0:00 a', '0:20 b', '0:40 c']), '1段落目\n続き\n\n■ 目次\n0:00 a\n0:20 b\n0:40 c\n\n2段落目');
+});

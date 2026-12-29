@@ -43,9 +43,11 @@ export const VISUAL_KINDS = [
   'zoomLine',     // 年初来の折れ線→直近数営業日へズームして日々の騰落率を示す
   'butterfly',    // バタフライ：左右に上昇日・下落日の数を伸ばして複数の行（今年・平均など）を比べる
   'ddHistory',    // 全期間のドローダウン推移（主な暴落にラベル、到達水準の横線）
+  // [動画パック] note記事のスライド画像（1920×1080／ショートは1080×1920）を画面いっぱいに出す。lib/explainer/videoPack.ts だけが作る
+  'slide',        // スライド（画像1枚を全画面に。字幕付き）
 ] as const;
 /** [Stage E-16] 固定場面ビルダーだけが使う図解（専用の仕様データが必要なため、AIには選ばせない） */
-export const FIXED_ONLY_KINDS: readonly string[] = ['fan', 'zoomLine', 'butterfly', 'ddHistory'];
+export const FIXED_ONLY_KINDS: readonly string[] = ['fan', 'zoomLine', 'butterfly', 'ddHistory', 'slide'];
 export type VisualKind = typeof VISUAL_KINDS[number] | 'chapter' | 'sources';
 
 /** 自作のアイコン（lib/explainer/icons.ts）。実在の人物・ロゴ・キャラクターは描かない汎用図形のみ */
@@ -185,6 +187,10 @@ export interface ExplainerProject {
   /** 動画に出てくる用語と、初めて出てきたときに添える短い説明（目次の生成時にAIが作る。ショートの作り直しにも使う） */
   glossary?: GlossTerm[];
   createdAt: number;
+  /** 人物（アバター）を出すか（false＝出さない） */
+  avatar?: boolean;
+  /** [動画パック] note記事の動画パックから作った台本（概要欄に章の時刻を入れる） */
+  notePack?: boolean;
 }
 
 /** 用語の説明：初出のナレーションで「gloss＋の＋term」（例：低軌道衛星を使ったインターネット通信サービスのスターリンク） */
