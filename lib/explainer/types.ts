@@ -191,6 +191,8 @@ export interface ExplainerProject {
   avatar?: boolean;
   /** [動画パック] note記事の動画パックから作った台本（概要欄に章の時刻を入れる） */
   notePack?: boolean;
+  /** 完成したサムネの画像（ImageAssetのid。Gemini等で作ったもの）。あれば、サムネの画面の構成より優先してそのまま使う */
+  thumbImageId?: string | null;
 }
 
 /** 用語の説明：初出のナレーションで「gloss＋の＋term」（例：低軌道衛星を使ったインターネット通信サービスのスターリンク） */

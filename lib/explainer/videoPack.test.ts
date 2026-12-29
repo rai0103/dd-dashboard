@@ -96,3 +96,23 @@ test('概要欄の章：0:00から、10秒未満の章はまとめ、3つ未満�
   assert.equal(formatStamp(3725), '1:02:05');
   assert.equal(withChapterStamps('1段落目\n続き\n\n2段落目', ['0:00 a', '0:20 b', '0:40 c']), '1段落目\n続き\n\n■ 目次\n0:00 a\n0:20 b\n0:40 c\n\n2段落目');
 });
+
+test('サムネ：パックの名前の画像を優先、無ければ前後のパックの間に保存したGeminiの画像（パックの時刻に近いもの）', async () => {
+  const { pickThumbFor, thumbInPack } = await import('./videoPack.ts');
+  const packs = [{ name: 'video_pack_cuba.zip', modified: 1000 }, { name: 'video_pack_iran.zip', modified: 5000 }];
+  const imgs = [
+    { name: 'Gemini_Generated_Image_a.jpeg', modified: 1500 },
+    { name: 'Gemini_Generated_Image_b.jpeg', modified: 5600 },
+    { name: 'Gemini_Generated_Image_old.jpeg', modified: 500 },
+    { name: 'memo.png', modified: 1100 },
+  ];
+  assert.equal(pickThumbFor(packs[0], packs, imgs)?.name, 'Gemini_Generated_Image_a.jpeg');
+  assert.equal(pickThumbFor(packs[1], packs, imgs)?.name, 'Gemini_Generated_Image_b.jpeg');
+  assert.equal(pickThumbFor(packs[0], packs, [...imgs, { name: 'video_pack_cuba_thumb.jpg', modified: 1 }])?.name, 'video_pack_cuba_thumb.jpg');
+  assert.equal(pickThumbFor(packs[0], packs, [...imgs, { name: 'cuba.png', modified: 1 }])?.name, 'cuba.png');
+  // パックが1つだけなら、前後の制限なし（いちばん近い時刻のGemini画像）
+  assert.equal(pickThumbFor(packs[0], [packs[0]], imgs)?.name, 'Gemini_Generated_Image_a.jpeg');
+  assert.equal(pickThumbFor(packs[0], packs, [{ name: 'memo.png', modified: 1100 }]), null);
+  const m = new Map([['video.json', new Uint8Array()], ['thumbnail.jpg', new Uint8Array([1])], ['slides/01.png', new Uint8Array()]]);
+  assert.equal(thumbInPack(m), 'thumbnail.jpg');
+});

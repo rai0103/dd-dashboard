@@ -140,7 +140,7 @@ export function chapterIndexes(slides: { chapter: string }[]): { titles: string[
  * パックと、保存した画像のid（スライドの順・ショート）から、解説動画のプロジェクトを作る。
  * 読み上げ文（reading）は空にして、ナレーションに読み方辞書を当てたものを読み上げる（パックの文は読み上げ前提で書かれているため）
  */
-export function buildPackProject(pack: VideoPack, imageIds: { slides: string[]; short: string | null }, now = Date.now()): ExplainerProject {
+export function buildPackProject(pack: VideoPack, imageIds: { slides: string[]; short: string | null; thumb?: string | null }, now = Date.now()): ExplainerProject {
   const { titles, idx } = chapterIndexes(pack.slides);
   const sid = `${now.toString(36)}`;
   const longScenes: ExplainerScene[] = pack.slides.map((s, i) => ({
@@ -183,6 +183,7 @@ export function buildPackProject(pack: VideoPack, imageIds: { slides: string[]; 
     // 動画パックから作った台本の印（概要欄に章の時刻を入れる・人物を出さない）
     avatar: false,
     notePack: true,
+    ...(imageIds.thumb ? { thumbImageId: imageIds.thumb } : {}),
   } as ExplainerProject;
 }
 
@@ -229,14 +230,47 @@ export function withChapterStamps(description: string, stamps: string[]): string
 }
 
 // ---------------- フォルダから探す ----------------
-export interface PackEntry { name: string; kind: 'zip' | 'dir'; modified: number; handle: any }
+export interface PackEntry { name: string; kind: 'zip' | 'dir'; modified: number; handle: any; /** 自動で選んだサムネの画像（フォルダの中のファイル） */ thumb?: FileItem | null }
+export interface FileItem { name: string; modified: number; handle?: any }
 
-/** フォルダの中のパック（video_pack_*.zip などのzip、またはvideo.jsonのあるフォルダ）を新しい順に並べる */
+const IMAGE_RE = /\.(jpe?g|png|webp)$/i;
+/** パックの名前の中心部分（video_pack_cuba.zip → cuba） */
+export const packBaseName = (name: string) => name.replace(/\.zip$/i, '').replace(/^video[_-]?pack[_-]?/i, '').toLowerCase();
+
+/**
+ * パックに合うサムネの画像を、同じフォルダの画像から選ぶ。
+ * ①パックの名前で始まる画像（video_pack_cuba_thumb.jpg・cuba.png 等）
+ * ②Geminiで作った画像（Gemini_Generated_Image_…）のうち、ひとつ前のパックより後・ひとつ後のパックより前に保存したもので、パックの保存時刻にいちばん近いもの
+ */
+export function pickThumbFor(pack: { name: string; modified: number }, packs: { name: string; modified: number }[], images: FileItem[]): FileItem | null {
+  const imgs = images.filter((f) => IMAGE_RE.test(f.name));
+  const base = packBaseName(pack.name);
+  const named = imgs.filter((f) => { const n = f.name.toLowerCase(); return n.startsWith(pack.name.replace(/\.zip$/i, '').toLowerCase()) || (base.length >= 3 && n.startsWith(base)); });
+  if (named.length) return named.sort((a, b) => b.modified - a.modified)[0];
+  const others = packs.filter((p) => p.name !== pack.name);
+  const prev = Math.max(-Infinity, ...others.filter((p) => p.modified <= pack.modified).map((p) => p.modified));
+  const next = Math.min(Infinity, ...others.filter((p) => p.modified > pack.modified).map((p) => p.modified));
+  const gem = imgs.filter((f) => /^gemini/i.test(f.name) && f.modified > prev && f.modified < next);
+  if (!gem.length) return null;
+  // 同じ近さなら、パックより後に保存したもの（記事を作ってからサムネを作る流れ）を選ぶ
+  return gem.sort((a, b) => Math.abs(a.modified - pack.modified) - Math.abs(b.modified - pack.modified) || b.modified - a.modified)[0];
+}
+
+/** パックの中に入っているサムネ（thumbnail.* ／ thumb.* ／ Gemini_…）の名前 */
+export function thumbInPack(files: Map<string, Uint8Array>): string | null {
+  const keys = Array.from(files.keys()).filter((k) => !k.includes('/') && IMAGE_RE.test(k));
+  return keys.find((k) => /^thumb(nail)?\./i.test(k)) ?? keys.find((k) => /^gemini/i.test(k)) ?? null;
+}
+
+/** フォルダの中のパック（video_pack_*.zip などのzip、またはvideo.jsonのあるフォルダ）を新しい順に並べ、それぞれに合うサムネの画像を選ぶ */
 export async function scanPackFolder(dir: any): Promise<PackEntry[]> {
   const out: PackEntry[] = [];
+  const images: FileItem[] = [];
   for await (const [name, h] of dir.entries()) {
     try {
-      if (h.kind === 'file' && /\.zip$/i.test(name)) {
+      if (h.kind === 'file' && IMAGE_RE.test(name)) {
+        images.push({ name, modified: (await h.getFile()).lastModified, handle: h });
+      } else if (h.kind === 'file' && /\.zip$/i.test(name)) {
         const f = await h.getFile();
         out.push({ name, kind: 'zip', modified: f.lastModified, handle: h });
       } else if (h.kind === 'directory') {
@@ -245,6 +279,7 @@ export async function scanPackFolder(dir: any): Promise<PackEntry[]> {
       }
     } catch { /* 読めない項目は飛ばす */ }
   }
+  out.forEach((e) => { e.thumb = pickThumbFor(e, out, images); });
   return out.sort((a, b) => b.modified - a.modified);
 }
 
@@ -258,7 +293,7 @@ async function readDirFiles(dir: any, prefix = '', out = new Map<string, Uint8Ar
   return out;
 }
 
-export interface LoadedPack { pack: VideoPack; files: Map<string, Uint8Array> }
+export interface LoadedPack { pack: VideoPack; files: Map<string, Uint8Array>; /** サムネの画像（パックの中、または同じフォルダ） */ thumb?: { name: string; bytes: Uint8Array } | null }
 
 /** パック（zipの中身、またはフォルダの中身）を読み、video.json を確認する */
 export async function loadPackFiles(files0: Map<string, Uint8Array>): Promise<LoadedPack> {
@@ -274,12 +309,37 @@ export async function loadPackFiles(files0: Map<string, Uint8Array>): Promise<Lo
   // 大文字・小文字の違いを吸収した名前にそろえる
   pack.slides = pack.slides.map((s) => ({ ...s, file: resolve(s.file)! }));
   if (pack.short) pack.short = { ...pack.short, file: resolve(pack.short.file)! };
-  return { pack, files };
+  const t = thumbInPack(files);
+  return { pack, files, thumb: t ? { name: t, bytes: files.get(t)! } : null };
 }
 
 export async function loadPackEntry(e: PackEntry): Promise<LoadedPack> {
-  if (e.kind === 'zip') return loadPackFiles(await readZip(await (await e.handle.getFile()).arrayBuffer()));
-  return loadPackFiles(await readDirFiles(e.handle));
+  const lp = e.kind === 'zip' ? await loadPackFiles(await readZip(await (await e.handle.getFile()).arrayBuffer())) : await loadPackFiles(await readDirFiles(e.handle));
+  // パックの中にサムネが無ければ、同じフォルダで選んだ画像を使う
+  if (!lp.thumb && e.thumb?.handle) {
+    try { lp.thumb = { name: e.thumb.name, bytes: new Uint8Array(await (await e.thumb.handle.getFile()).arrayBuffer()) }; } catch { /* 読めなければサムネなし */ }
+  }
+  return lp;
+}
+
+/**
+ * 完成したサムネの画像（Gemini等）を、YouTubeのサムネの大きさ（1280×720・JPEG）にする。
+ * 縦横比が違えば中央を切り抜く（画面いっぱいに置く）。YouTubeの上限（2MB）に収まるよう画質を下げていく
+ */
+export async function finishedThumbBlob(img: HTMLImageElement, W = 1280, H = 720): Promise<Blob | null> {
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  if (!iw || !ih) return null;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  if (!x) return null;
+  const s = Math.max(W / iw, H / ih);
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(img, (W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s);
+  for (const q of [0.92, 0.85, 0.75, 0.6]) {
+    const b: Blob | null = await new Promise((res) => c.toBlob(res, 'image/jpeg', q));
+    if (b && b.size <= 1.9 * 1024 * 1024) return b;
+  }
+  return null;
 }
 
 export const mimeOf = (name: string) => (/\.jpe?g$/i.test(name) ? 'image/jpeg' : /\.webp$/i.test(name) ? 'image/webp' : 'image/png');

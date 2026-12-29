@@ -22,7 +22,7 @@ const canPick = () => typeof window !== "undefined" && typeof window.showDirecto
 const fmtDate = (ms) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 
 /** パックの画像を画像ライブラリに保存して、台本（プロジェクト）を作る */
-async function importPack({ pack, files }) {
+async function importPack({ pack, files, thumb }) {
   const save = async (path, caption) => {
     const name = path.split("/").pop() || path;
     const file = new File([files.get(path)], `${pack.title.slice(0, 30)}_${name}`, { type: mimeOf(name) });
@@ -31,7 +31,13 @@ async function importPack({ pack, files }) {
   const slides = [];
   for (let i = 0; i < pack.slides.length; i++) slides.push(await save(pack.slides[i].file, `動画パック「${pack.title}」スライド${i + 1}`));
   const short = pack.short ? await save(pack.short.file, `動画パック「${pack.title}」ショート`) : null;
-  return { project: buildPackProject(pack, { slides, short }), dict: dictEntries(pack), pack };
+  // サムネ（Gemini等で作った完成品）：パックの中、または同じフォルダから自動で選んだもの
+  let thumbId = null;
+  if (thumb?.bytes?.length) {
+    const file = new File([thumb.bytes], thumb.name, { type: mimeOf(thumb.name) });
+    thumbId = (await saveImage(file, `動画パック「${pack.title}」サムネ（${thumb.name}）`)).id;
+  }
+  return { project: buildPackProject(pack, { slides, short, thumb: thumbId }), dict: dictEntries(pack), pack, thumbName: thumb?.name || "" };
 }
 
 export default function NotePackLoader({ disabled, hasProject, onLoaded }) {
@@ -113,6 +119,8 @@ export default function NotePackLoader({ disabled, hasProject, onLoaded }) {
             <div className="text-[11px]" style={{ color: C.textMuted, lineHeight: 1.7 }}>
               スライド1枚を1場面にして、画面いっぱいに出し、ナレーションを読み上げます（字幕付き）。パックの読み方（dict）は読み方辞書に足し、
               題名・説明・タグは概要欄に、章（chapter）は書き出すときに概要欄の目次（0:00 はじめに…）にします。
+              サムネは、同じフォルダにあるGeminiの画像（Gemini_Generated_Image_…）のうち、そのパックの保存時刻にいちばん近いものを自動で使います
+              （パックの名前で始まる画像・パックの中の thumbnail.jpg があれば、そちらを優先）。
             </div>
             <div className="rounded p-2 flex items-center gap-2 flex-wrap" style={{ background: C.panel2, border: `1px solid ${C.borderSoft}` }}>
               <Folder size={13} style={{ color: C.textMuted }} />
@@ -128,7 +136,10 @@ export default function NotePackLoader({ disabled, hasProject, onLoaded }) {
                   {entries.map((e) => (
                     <div key={e.name} className="flex items-center gap-2 rounded px-2 py-1.5" style={{ background: C.panel2, border: `1px solid ${C.borderSoft}` }}>
                       {e.kind === "zip" ? <FileArchive size={12} style={{ color: C.textMuted }} /> : <Folder size={12} style={{ color: C.textMuted }} />}
-                      <span className="text-[12px] flex-1" style={{ wordBreak: "break-all" }}>{e.name}</span>
+                      <span className="flex-1 flex flex-col" style={{ wordBreak: "break-all" }}>
+                        <span className="text-[12px]">{e.name}</span>
+                        <span className="text-[10px]" style={{ color: e.thumb ? C.textMuted : C.textDim }}>{e.thumb ? `サムネ：${e.thumb.name}` : "サムネ：見つかりません（同じフォルダにGeminiの画像を置くと自動で使います）"}</span>
+                      </span>
                       <span className="text-[10px]" style={{ color: C.textDim }}>{fmtDate(e.modified)}</span>
                       <button onClick={() => loadEntry(e)} disabled={!!busy} className="text-[11px] px-2 py-0.5 rounded" style={btn(true)}>読み込む</button>
                     </div>

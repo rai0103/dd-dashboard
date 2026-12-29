@@ -20,7 +20,7 @@ import { slotSettings, removeKeywordFromSlot, prefersToday } from "@/lib/explain
 import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
 import NotePackLoader from "@/components/NotePackLoader";
-import { chapterStamps, withChapterStamps } from "@/lib/explainer/videoPack";
+import { chapterStamps, withChapterStamps, finishedThumbBlob } from "@/lib/explainer/videoPack";
 import LowPolyModal from "@/components/LowPolyModal";
 import { blurImage } from "@/lib/explainer/blur";
 import { lowPolyImage } from "@/lib/explainer/lowPoly";
@@ -2422,6 +2422,14 @@ export default function ExplainerStudio() {
   const thumbSources = useMemo(() => (project ? thumbSourcesOf(project, images, imageEls) : []), [project?.longScenes, images, imageEls]);
   const getThumbSource = useMemo(() => makeThumbSourceGetter(project, imageEls, thumbCacheRef.current), [project?.longScenes, imageEls]);
   const setThumbDesign = (d) => setProject((p) => (p ? { ...p, thumb: d } : p));
+  // [動画パック] 完成したサムネの画像（Gemini等）。あれば、構成のサムネより優先してそのまま使う
+  const packThumbEl = project?.thumbImageId ? imageEls[project.thumbImageId] || null : null;
+  const setPackThumbFile = async (file) => {
+    if (!file || !file.type.startsWith("image/")) return;
+    const im = await saveImage(file, `完成したサムネ（${file.name}）`);
+    await refreshImages();
+    setProject((p) => (p ? { ...p, thumbImageId: im.id } : p));
+  };
   const thumbAiRef = useRef(0);
   const runThumbAi = async () => {
     if (!project) return;
@@ -2446,20 +2454,25 @@ export default function ExplainerStudio() {
     } finally { if (thumbAiRef.current === token) setThumbAiBusy(false); }
   };
   // サムネの画面を開いたとき、まだ作っていなければAIのおすすめを作る
-  useEffect(() => { if (thumbMode && project && !project.thumb && !thumbAiBusy) runThumbAi(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [thumbMode, !!project?.thumb]);
+  useEffect(() => { if (thumbMode && project && !project.thumb && !project.thumbImageId && !thumbAiBusy) runThumbAi(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [thumbMode, !!project?.thumb]);
   useEffect(() => { if (!project) setThumbMode(false); }, [project]);
   useEffect(() => { if (isPlaying && thumbMode) setThumbMode(false); }, [isPlaying]); // 再生したら動画の画面に戻す
   const openThumbMode = () => { if (isPlayingRef.current) handlePause(); setFormat("long"); setThumbSaveNote(""); setThumbMode(true); };
   // ショートのサムネの構成（アバターを出さないとき）：長尺のサムネの構成をもとに縦型に直す。画像が無ければ null（タイトル画面の1コマを使う）
   const shortThumbDesign = () => (project ? shortThumbFrom(thumbDesign, { title: (project.youtube?.shortTitle || "").replace(/#\S+/g, "").trim() || project.youtube?.thumbnailText || project.videoTitle, kicker: project.kicker, sources: thumbSources }) : null);
   const saveDesignedThumb = async () => {
+    if (packThumbEl) {
+      const b = await finishedThumbBlob(packThumbEl);
+      if (b) { download(b, `${exportNames("long").thumb}.jpg`); setThumbSaveNote(`サムネを保存しました（${exportNames("long").thumb}.jpg・1280×720）`); }
+      return;
+    }
     if (!thumbDesign) return;
     const { blob, ext } = await renderThumbBlob(thumbDesign, getThumbSource);
     if (blob) { download(blob, `${exportNames("long").thumb}.${ext}`); setThumbSaveNote(`サムネを保存しました（${exportNames("long").thumb}.${ext}・1280×720）`); }
   };
 
   const handleThumbnail = async () => {
-    if (format === "long" && thumbDesign) { await saveDesignedThumb(); return; }
+    if (format === "long" && (thumbDesign || packThumbEl)) { await saveDesignedThumb(); return; }
     if (format === "short" && !avatarOn) { const sd = shortThumbDesign(); if (sd) { const { blob, ext } = await renderThumbBlob(sd, getThumbSource, SHORT_THUMB); if (blob) { download(blob, `${exportNames("short").thumb}.${ext}`); return; } } }
     const r = rendererRef.current, canvas = canvasRef.current; if (!r || !canvas || !project) return;
     if (isPlayingRef.current) handlePause();
@@ -2594,7 +2607,9 @@ export default function ExplainerStudio() {
       const files = [{ name: `${names.video}.${ext}`, blob }];
       // 長尺は、サムネの画面で作ったサムネがあればそれを使う（無ければタイトル画面の1コマ）
       let designed = null;
-      if (fmt === "long" && thumbDesign) { try { designed = await renderThumbBlob(thumbDesign, getThumbSource); } catch (e) { designed = null; } }
+      // [動画パック] 完成したサムネの画像（Gemini等）があれば、それを1280×720にしてそのまま使う
+      if (fmt === "long" && packThumbEl) { try { const b = await finishedThumbBlob(packThumbEl); if (b) designed = { blob: b, ext: "jpg" }; } catch (e) { designed = null; } }
+      if (fmt === "long" && thumbDesign && !designed) { try { designed = await renderThumbBlob(thumbDesign, getThumbSource); } catch (e) { designed = null; } }
       // ショートは、アバターを出さないとタイトルの画面だけで単調になるため、動画の画像を入れたサムネにする（長尺のサムネの構成をもとに縦型で）
       if (fmt === "short" && !avatarOn) { const sd = shortThumbDesign(); if (sd) { try { designed = await renderThumbBlob(sd, getThumbSource, SHORT_THUMB); } catch (e) { designed = null; } } }
       if (designed?.blob) files.push({ name: `${names.thumb}.${designed.ext}`, blob: designed.blob });
@@ -3379,7 +3394,7 @@ export default function ExplainerStudio() {
               {[["long", "長尺（16:9）", project.longScenes.length], ["short", "ショート（9:16）", project.shortScenes.length]].map(([k, l, n]) => (
                 <button key={k} disabled={isExporting} onClick={() => { handlePause(); setThumbMode(false); setFormat(k); setSeekPos(0); setCurrentSceneIdx(0); }} className="text-xs px-3 py-1.5 rounded" style={{ color: format === k && !thumbMode ? C.bg : C.textMuted, background: format === k && !thumbMode ? C.teal : C.panel, border: `1px solid ${C.borderSoft}`, cursor: isExporting ? "default" : "pointer", fontWeight: format === k && !thumbMode ? 700 : 400, opacity: isExporting && format !== k ? 0.5 : 1 }}>{l}・{n}場面</button>
               ))}
-              <button disabled={isExporting} onClick={openThumbMode} title="長尺動画のサムネ（YouTubeのサムネイル）を作ります。動画の中には出しません" className="text-xs px-3 py-1.5 rounded flex items-center gap-1" style={{ color: thumbMode ? C.bg : C.amber, background: thumbMode ? C.amber : C.panel, border: `1px solid ${thumbMode ? C.amber : C.amber + "88"}`, cursor: isExporting ? "default" : "pointer", fontWeight: thumbMode ? 700 : 400 }}><Camera size={12} /> サムネ（長尺）{thumbDesign ? "" : "を作る"}</button>
+              <button disabled={isExporting} onClick={openThumbMode} title="長尺動画のサムネ（YouTubeのサムネイル）を作ります。動画の中には出しません" className="text-xs px-3 py-1.5 rounded flex items-center gap-1" style={{ color: thumbMode ? C.bg : C.amber, background: thumbMode ? C.amber : C.panel, border: `1px solid ${thumbMode ? C.amber : C.amber + "88"}`, cursor: isExporting ? "default" : "pointer", fontWeight: thumbMode ? 700 : 400 }}><Camera size={12} /> サムネ（長尺）{thumbDesign || packThumbEl ? "" : "を作る"}</button>
               {format === "short" && !thumbMode && <button onClick={handleRegenerateShort} disabled={genBusy} className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={btn()}><RefreshCw size={11} /> ショートを作り直す</button>}
               {genBusy && genProgress && <span className="text-[11px]" style={{ color: C.textMuted }}>{genProgress.step}</span>}
               <span className="ml-auto text-[11px]" style={{ color: C.textDim }}>「{project.videoTitle}」</span>
@@ -3392,7 +3407,7 @@ export default function ExplainerStudio() {
                   <canvas ref={canvasRef} className="w-full h-full" />
                   {thumbMode && (
                     <div className="absolute inset-0" style={{ background: "#000" }}>
-                      {thumbDesign ? <ThumbPreview design={thumbDesign} getSource={getThumbSource} version={Object.keys(imageEls).length} /> : (
+                      {packThumbEl ? <img src={packThumbEl.src} alt="" className="w-full h-full" style={{ objectFit: "cover", display: "block" }} /> : thumbDesign ? <ThumbPreview design={thumbDesign} getSource={getThumbSource} version={Object.keys(imageEls).length} /> : (
                         <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-center" style={{ color: C.text }}>
                           <RefreshCw size={20} className={thumbAiBusy ? "animate-spin" : ""} style={{ color: C.teal }} />
                           <div className="text-sm font-bold">{thumbAiBusy ? "AIがおすすめのサムネを作っています…" : "サムネはまだありません"}</div>
@@ -3465,6 +3480,18 @@ export default function ExplainerStudio() {
               {/* ---------- 設定パネル（常にプレビューの右横に枠として表示し、内側のスクロールバーで移動する） ---------- */}
               {thumbMode && (
                 <div className="flex flex-col gap-4 text-xs flex-1 min-w-0 rounded-lg p-3 overflow-y-auto" style={{ border: `1px solid ${C.amber}88`, background: C.panel, maxHeight: "min(85vh, 900px)" }}>
+                  {/* [動画パック] 完成したサムネの画像（Gemini等）をそのまま使う */}
+                  <div className="rounded p-2 flex flex-col gap-1.5" style={{ border: `1px solid ${C.borderSoft}`, background: C.panel2 }}>
+                    <div className="text-[11px]" style={{ color: packThumbEl ? C.text : C.textMuted, lineHeight: 1.6 }}>
+                      {packThumbEl ? "完成したサムネの画像を使っています。書き出し・「サムネ保存」では、この画像を1280×720にしてそのまま使います（下の構成は使いません）。" : "Gemini等で作った完成したサムネの画像があれば、そのまま使えます（動画パックを開くと、同じフォルダのGeminiの画像を自動で設定します）。"}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <label className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={btn()}><Upload size={11} /> {packThumbEl ? "別の画像にする" : "完成したサムネの画像を選ぶ"}
+                        <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) setPackThumbFile(f); }} />
+                      </label>
+                      {project?.thumbImageId && <button onClick={() => setProject((p) => (p ? { ...p, thumbImageId: null } : p))} className="text-[11px] px-2 py-1 rounded" style={btn()}>外して、下の構成で作る</button>}
+                    </div>
+                  </div>
                   <ThumbEditor C={C} design={thumbDesign} onChange={setThumbDesign} sources={thumbSources} getSource={getThumbSource} aiBusy={thumbAiBusy} aiNote={thumbAiNote} onAi={runThumbAi} onSave={saveDesignedThumb} saveNote={thumbSaveNote} onBack={() => setThumbMode(false)} />
                 </div>
               )}
