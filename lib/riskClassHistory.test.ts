@@ -55,3 +55,17 @@ test("記録：値が変わらなければ保存しない、0円は保存しな�
   assert.equal(recordMonth(h1, "2026-12", { A: 0, B: 0, C: 0, D: 0, E: 0 }, "t3"), null);
   assert.equal(recordMonth(h1, "2026-12", { ...v, E: 6 }, "t4")!["2026-12"].at, "t4");
 });
+
+test("記録する月＝保有データの基準日の月（月初3日以内は前月）。それより後の古い記録は消す", async () => {
+  const { dataMonth, monthOfAsOf } = await import("./riskClassHistory.ts");
+  assert.equal(monthOfAsOf("2026-12-01"), "2026-11");
+  assert.equal(monthOfAsOf("2027-01-02"), "2026-12");
+  assert.equal(monthOfAsOf("2026-12-26"), "2026-12");
+  assert.equal(dataMonth(["2026-11-30", "2026-12-01", null], "2026-12-29"), "2026-11");
+  assert.equal(dataMonth(["2026-11-30", "2026-12-26"], "2026-12-29"), "2026-12");
+  assert.equal(dataMonth([], "2026-12-29"), "2026-12");
+  const h = { "2026-12": { A: 9, B: 0, C: 0, D: 0, E: 0, at: "old" } };
+  const v = { A: 9, B: 0, C: 0, D: 0, E: 0 };
+  const n = recordMonth(h, "2026-11", v, "new")!;
+  assert.deepEqual(Object.keys(n), ["2026-11"]);
+});

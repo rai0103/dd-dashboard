@@ -21,7 +21,7 @@ import { formatPct, calendarYearPrincipalChanges, calendarYearPriceTwr, calendar
 import { fxExposureOf } from "@/lib/fxExposure";
 import { isStaleSince } from "@/lib/marketClock";
 import { amountsByClass, largestRemainderPercent, allocationDiff, topHoldingsByClass, ddLabel } from "@/lib/currentAllocation";
-import { RISK_CLASSES, classMixByAccount, monthlyClassRows, recordMonth, snapshotMixes, excelAccountOf, toPercentRow } from "@/lib/riskClassHistory";
+import { RISK_CLASSES, classMixByAccount, monthlyClassRows, recordMonth, snapshotMixes, excelAccountOf, toPercentRow, dataMonth, RISK_CLASS_START_MONTH } from "@/lib/riskClassHistory";
 import { computeAccelSensor, summarizeAccelForVideo, summarizeAthPaceForVideo } from "@/lib/accelSensor";
 import { summarizeRollingReturnsForVideo } from "@/lib/rollingReturn";
 import { summarizeDailyMoveBucketsForVideo } from "@/lib/dailyMoveBuckets";
@@ -8880,7 +8880,7 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
     });
     return monthlyClassRows({ accountSeries: data?.accountSeries ?? [], mixes: classMixByAccount(holdings), fixedRank: RISK_CLASS_FIXED_RANK, monthMixes: snapshotMixes(snaps, (n) => rankByName.get(n)), recorded });
   }, [data, holdings, brokerHoldingHistory, recorded]);
-  const shown = useMemo(() => rows.filter((r) => (!range?.start || r.month >= `${range.start}-01`) && (!range?.end || r.month <= `${range.end}-12`)), [rows, range]);
+  const shown = useMemo(() => rows.filter((r) => r.month >= RISK_CLASS_START_MONTH && (!range?.start || r.month >= `${range.start}-01`) && (!range?.end || r.month <= `${range.end}-12`)), [rows, range]);
   const chartData = useMemo(() => shown.map((r) => {
     const pct = toPercentRow(r);
     return { month: r.month, est: r.source === "estimated", total: r.total, pct, amt: r.values, ...(mode === "pct" ? pct : r.values) };
@@ -8890,7 +8890,7 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
   return (
     <div>
       <div className="flex items-center gap-2 mb-2 flex-wrap">
-        <div className="text-xs font-semibold">リスククラス（A〜E）の推移（月ごと）</div>
+        <div className="text-xs font-semibold">リスククラス（A〜E）の推移（{RISK_CLASS_START_MONTH.replace("-", "年").replace(/年0?/, "年")}月末から・毎月の月末の値）</div>
         <div className="ml-auto flex rounded overflow-hidden" style={{ border: `1px solid ${C.border}` }}>
           {[["pct", "構成比"], ["amount", "金額"]].map(([k, l]) => (
             <button key={k} onClick={() => setMode(k)} className="text-[10px] px-2 py-0.5" style={{ background: mode === k ? C.teal : "transparent", color: mode === k ? C.bg : C.textMuted, border: "none", cursor: "pointer" }}>{l}</button>
@@ -8913,7 +8913,7 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
                 {mode === "amount" && <ReferenceLine y={1e8} stroke={C.amber} strokeWidth={1.2} strokeDasharray="5 3" ifOverflow="extendDomain" label={{ value: "1億円", position: "insideTopLeft", fill: C.amber, fontSize: 10 }} />}
                 <Tooltip content={<RiskClassHistoryTooltip mode={mode} yen={yen} />} cursor={{ fill: "rgba(255,255,255,0.05)" }} />
                 {RISK_CLASSES.map((c) => (
-                  <Bar key={c} dataKey={c} name={c} stackId="rc" fill={rankColor(c)} isAnimationActive={false}>
+                  <Bar key={c} dataKey={c} name={c} stackId="rc" fill={rankColor(c)} maxBarSize={44} isAnimationActive={false}>
                     {chartData.map((p, i) => <Cell key={i} fillOpacity={p.est ? 0.6 : 1} />)}
                   </Bar>
                 ))}
@@ -8921,8 +8921,8 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
             </ResponsiveContainer>
           </div>
           <div className="text-[10px] mt-1 space-y-0.5" style={{ color: C.textDim }}>
-            <div>※濃い色の月は、ダッシュボードを開いたときに記録したその月のA〜E評価額です（月の最後に開いたときの値。A〜E配分乖離と同じ合算済みの保有データ）。</div>
-            {nEst > 0 && <div>※薄い色の月（{nEst}か月）は推定です。投資収支Excelの口座別評価額（月末）を、いまの口座ごとのA〜Eの内訳（スクショ取込の記録がある月はその月の内訳）で分けています。売買で内訳が変わった月は実際と異なります。</div>}
+            <div>※濃い色の月は、記録したその月のA〜E評価額です（A〜E配分乖離と同じ合算済みの保有データ）。月末の残高のCSV等を取り込むと、その月の値が月末の値に更新されます（月初3日以内の日付の取り込みは前月末の値として記録）。</div>
+            {nEst > 0 && <div>※薄い色の月（{nEst}か月）は、記録が無いため推定です。投資収支Excelの口座別評価額（月末）を、いまの口座ごとのA〜Eの内訳で分けています。</div>}
           </div>
         </>
       ) : <div className="text-xs" style={{ color: C.textDim }}>表示できる月がありません（投資収支Excelの口座別評価額か、保有データの取り込みが必要です）。</div>}
@@ -10179,12 +10179,15 @@ export default function DDDashboard() {
   // [リスククラスの推移] 今月のA〜E評価額（A〜E配分乖離と同じ合算済みの保有データ）を記録する。値が変わったときだけ保存（月の最後の値が残る）
   useEffect(() => {
     if (!hydrated || holdingsSource === "seed") return;
-    const next = recordMonth(riskClassHistory, localYMD(new Date()).slice(0, 7), amountsByClass(combinedHoldings), new Date().toISOString());
+    // 何月の値か：取り込みの基準日（楽天CSV・スクショ取込・投資収支Excelの口座）のうち最も新しい日の月
+    const month = dataMonth([...Object.values(holdingsAsOf || {}), ...Object.values(virtualAccountDates(investmentPerformance))], localYMD(new Date()));
+    if (month < RISK_CLASS_START_MONTH) return;
+    const next = recordMonth(riskClassHistory, month, amountsByClass(combinedHoldings), new Date().toISOString());
     if (!next) return;
     setRiskClassHistory(next);
     storage.set("risk_class_history", JSON.stringify(next)).then(() => scheduleSyncPush(setSyncOk)).catch(() => { /* storage unavailable */ });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydrated, holdingsSource, combinedHoldings, riskClassHistory]);
+  }, [hydrated, holdingsSource, combinedHoldings, riskClassHistory, holdingsAsOf, investmentPerformance]);
   const fxRates = useMemo(() => latestUsdJpyRates(investmentPerformance?.series), [investmentPerformance]); // 為替タブの影響額に使う投資収支Excelの月末ドル円
   // 口座別の凡例に表示する口座ごとの最終更新日（YYYY-MM-DD）。
   // ・楽天CSV・スクショ取込で登録した口座：holdings_as_of。記録が無い取込（更新日の保存に対応する前のバージョンで取り込んだ分）は、

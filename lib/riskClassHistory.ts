@@ -1,8 +1,9 @@
 // 実績パフォーマンス「リスククラス（A〜E）の推移」：月ごとのクラス別評価額（純関数）。
 //
 // 月ごとの値は次の順で決める：
-//   ①記録：ダッシュボードを開いたときに、その月のクラス別評価額（A〜E配分乖離と同じ合算済みの保有データ）を
-//     risk_class_history に保存している。月の最後に開いたときの値が残る（＝その月の最新の値）。
+//   ①記録：ダッシュボードを開いたときに、クラス別評価額（A〜E配分乖離と同じ合算済みの保有データ）を
+//     risk_class_history に保存している。月は保有データの基準日（取り込んだCSV等の日付）の月で、月末の残高を取り込めば月末の値になる
+//     （同じ月はあとの取り込みで上書き。月初3日以内の基準日は前月末の値とみなす）。グラフは2026年11月から。
 //   ②推定：記録の無い過去の月は、投資収支Excelの口座別評価額（月末）を、口座ごとのクラスの内訳で分けて求める。
 //     ・楽天証券など銘柄ごとのデータがある口座は、いまの保有銘柄のクラスの内訳（同じ月にスクショ取込の記録があれば、その月の内訳）
 //     ・銘柄の内訳が無い口座（moomoo・Coin Check・iDeCo・大和コネクト）は、その口座に決めてあるクラス
@@ -105,14 +106,35 @@ export function monthlyClassRows(o: {
   return [...rows.values()].sort((a, b) => a.month.localeCompare(b.month));
 }
 
+/** グラフの最初の月（記録を始めた2026年11月末から） */
+export const RISK_CLASS_START_MONTH = "2026-11";
+
+/** 保有データの基準日 → どの月の値か。月初3日以内の基準日（月末の残高を翌月1日に取り込んだ等）は前月末の値とみなす */
+export function monthOfAsOf(date: string): string | null {
+  const m = String(date || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  let y = Number(m[1]), mo = Number(m[2]);
+  if (Number(m[3]) <= 3) { mo -= 1; if (mo === 0) { mo = 12; y -= 1; } }
+  return `${y}-${String(mo).padStart(2, "0")}`;
+}
+/** いまの保有データが何月の値か：取り込みの基準日（口座ごと）のうち最も新しい日の月。基準日が無ければ今日の月 */
+export function dataMonth(asOfDates: (string | null | undefined)[], today: string): string {
+  const latest = asOfDates.filter((d): d is string => !!d && /^\d{4}-\d{2}-\d{2}/.test(d)).sort().pop();
+  return (latest && monthOfAsOf(latest)) || today.slice(0, 7);
+}
+
 /** その月の記録を足す・更新する。値が変わらなければ null（保存しない） */
 export function recordMonth(history: RiskClassHistory | null | undefined, month: string, amounts: ClassValues, at: string): RiskClassHistory | null {
   const v = zero();
   for (const c of RISK_CLASSES) v[c] = Math.round(Number(amounts[c]) || 0);
   if (!(RISK_CLASSES.reduce((s, c) => s + v[c], 0) > 0)) return null;
+  // その月より後の記録（開いた日の月で記録していた以前の版の分）は消す。月の値は保有データの基準日の月で記録する
+  const later = Object.keys(history ?? {}).filter((k) => k > month);
   const cur = history?.[month];
-  if (cur && RISK_CLASSES.every((c) => Math.round(Number(cur[c]) || 0) === v[c])) return null;
-  return { ...(history ?? {}), [month]: { ...v, at } };
+  if (!later.length && cur && RISK_CLASSES.every((c) => Math.round(Number(cur[c]) || 0) === v[c])) return null;
+  const base: RiskClassHistory = { ...(history ?? {}) };
+  for (const k of later) delete base[k];
+  return { ...base, [month]: { ...v, at } };
 }
 
 /** グラフ用：各月の値を構成比（%）にする */
