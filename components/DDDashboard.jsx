@@ -8860,6 +8860,16 @@ function RiskClassHistoryTooltip({ active, payload, mode, yen }) {
     </div>
   );
 }
+// 金額の縦軸：1億円を必ず入れて、きりのよい目盛り（1億円を含む）にする
+function riskClassAmountTicks(maxTotal) {
+  const top = Math.max(1e8, maxTotal || 0) * 1.05;
+  const step = top <= 1.6e8 ? 2.5e7 : top <= 3.2e8 ? 5e7 : 1e8;
+  const ticks = [];
+  for (let v = 0; v <= top + step * 0.01; v += step) ticks.push(v);
+  if (ticks[ticks.length - 1] < top) ticks.push(ticks[ticks.length - 1] + step);
+  return ticks;
+}
+const fmtRiskAxis = (v) => (v >= 1e8 ? `${+(v / 1e8).toFixed(2)}億` : `${Math.round(v / 10000).toLocaleString()}万`);
 function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorded, range, yen }) {
   const [mode, setMode] = useState("pct"); // pct＝構成比（%）／amount＝金額
   const rows = useMemo(() => {
@@ -8876,6 +8886,7 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
     return { month: r.month, est: r.source === "estimated", total: r.total, pct, amt: r.values, ...(mode === "pct" ? pct : r.values) };
   }), [shown, mode]);
   const nEst = shown.filter((r) => r.source === "estimated").length;
+  const amountTicks = useMemo(() => riskClassAmountTicks(Math.max(0, ...shown.map((r) => r.total))), [shown]);
   return (
     <div>
       <div className="flex items-center gap-2 mb-2 flex-wrap">
@@ -8897,7 +8908,9 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
               <ComposedChart data={chartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={C.borderSoft} vertical={false} />
                 <XAxis dataKey="month" tick={{ fontSize: 9, fill: C.textDim }} tickFormatter={(v) => `${v.slice(2, 4)}/${v.slice(5, 7)}`} minTickGap={8} />
-                <YAxis tick={{ fontSize: 9, fill: C.textDim }} domain={mode === "pct" ? [0, 100] : [0, "auto"]} ticks={mode === "pct" ? [0, 25, 50, 75, 100] : undefined} tickFormatter={(v) => (mode === "pct" ? `${v}%` : `${Math.round(v / 10000).toLocaleString()}万`)} width={mode === "pct" ? 34 : 52} />
+                <YAxis tick={{ fontSize: 9, fill: C.textDim }} domain={mode === "pct" ? [0, 100] : [0, amountTicks[amountTicks.length - 1]]} ticks={mode === "pct" ? [0, 25, 50, 75, 100] : amountTicks} tickFormatter={(v) => (mode === "pct" ? `${v}%` : fmtRiskAxis(v))} width={mode === "pct" ? 34 : 52} allowDataOverflow />
+                {/* 1億円の目安線（金額のときは必ず縦軸に1億円を入れる） */}
+                {mode === "amount" && <ReferenceLine y={1e8} stroke={C.amber} strokeWidth={1.2} strokeDasharray="5 3" ifOverflow="extendDomain" label={{ value: "1億円", position: "insideTopLeft", fill: C.amber, fontSize: 10 }} />}
                 <Tooltip content={<RiskClassHistoryTooltip mode={mode} yen={yen} />} cursor={{ fill: "rgba(255,255,255,0.05)" }} />
                 {RISK_CLASSES.map((c) => (
                   <Bar key={c} dataKey={c} name={c} stackId="rc" fill={rankColor(c)} isAnimationActive={false}>
