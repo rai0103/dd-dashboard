@@ -30,14 +30,15 @@ async function importPack({ pack, files, thumb }) {
   };
   const slides = [];
   for (let i = 0; i < pack.slides.length; i++) slides.push(await save(pack.slides[i].file, `動画パック「${pack.title}」スライド${i + 1}`));
-  const short = pack.short ? await save(pack.short.file, `動画パック「${pack.title}」ショート`) : null;
+  const shorts = [];
+  for (let i = 0; i < pack.shorts.length; i++) shorts.push(await save(pack.shorts[i].file, `動画パック「${pack.title}」ショート${pack.shorts.length > 1 ? i + 1 : ""}`));
   // サムネ（Gemini等で作った完成品）：パックの中、または同じフォルダから自動で選んだもの
   let thumbId = null;
   if (thumb?.bytes?.length) {
     const file = new File([thumb.bytes], thumb.name, { type: mimeOf(thumb.name) });
     thumbId = (await saveImage(file, `動画パック「${pack.title}」サムネ（${thumb.name}）`)).id;
   }
-  return { project: buildPackProject(pack, { slides, short, thumb: thumbId }), dict: dictEntries(pack), pack, thumbName: thumb?.name || "" };
+  return { project: buildPackProject(pack, { slides, shorts, thumb: thumbId }), dict: dictEntries(pack), pack, thumbName: thumb?.name || "" };
 }
 
 export default function NotePackLoader({ disabled, hasProject, onLoaded }) {

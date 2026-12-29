@@ -69,7 +69,7 @@ test('章：同じ名前の連続は1つの章、場面に章番号', () => {
 
 test('台本：スライド1枚＝1場面、ショート1場面、人物なし', () => {
   const pack = parseVideoPack(vj);
-  const p = buildPackProject(pack, { slides: ['a', 'b', 'c', 'd'], short: 's' }, 1000);
+  const p = buildPackProject(pack, { slides: ['a', 'b', 'c', 'd'], shorts: ['s'] }, 1000);
   assert.equal(p.longScenes.length, 4);
   assert.equal(p.longScenes[1].visual.kind, 'slide');
   assert.equal(p.longScenes[1].imageId, 'b');
@@ -115,4 +115,16 @@ test('サムネ：パックの名前の画像を優先、無ければ前後の�
   assert.equal(pickThumbFor(packs[0], packs, [{ name: 'memo.png', modified: 1100 }]), null);
   const m = new Map([['video.json', new Uint8Array()], ['thumbnail.jpg', new Uint8Array([1])], ['slides/01.png', new Uint8Array()]]);
   assert.equal(thumbInPack(m), 'thumbnail.jpg');
+});
+
+test('ショート：1枚（オブジェクト）でも2〜3枚（配列）でも読め、4枚以上はエラー', () => {
+  const one = parseVideoPack(vj);
+  assert.equal(one.shorts.length, 1);
+  const three = parseVideoPack({ ...vj, short: [1, 2, 3].map((n) => ({ file: `short/0${n}.png`, narration: `ショート${n}です。` })) });
+  assert.deepEqual(three.shorts.map((x) => x.file), ['short/01.png', 'short/02.png', 'short/03.png']);
+  const p = buildPackProject(three, { slides: ['a', 'b', 'c', 'd'], shorts: ['x', 'y', 'z'] }, 1);
+  assert.deepEqual(p.shortScenes.map((s) => [s.title, s.imageId, s.visual.kind]), [['ショート1', 'x', 'slide'], ['ショート2', 'y', 'slide'], ['ショート3', 'z', 'slide']]);
+  assert.equal(parseVideoPack({ ...vj, short: undefined, shorts: [{ file: 'short/01.png', narration: 'a' }, { file: 'short/02.png', narration: 'b' }] }).shorts.length, 2);
+  assert.equal(parseVideoPack({ ...vj, short: undefined }).shorts.length, 0);
+  assert.throws(() => parseVideoPack({ ...vj, short: [1, 2, 3, 4].map((n) => ({ file: `short/0${n}.png`, narration: 'x' })) }), /3枚まで/);
 });

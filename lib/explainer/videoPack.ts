@@ -2,6 +2,7 @@
 // パックの形式（video.json v1。Projectの dd-dashboard/note-video-pack-prompt.md と同じ）：
 //   { version:1, title, description, tags[], thumbnailText,
 //     slides:[{ file:"slides/01.png", chapter, narration }], short:{ file:"short/01.png", narration }, dict:[{ word, reading }] }
+//   short は1枚なら上の形、2〜3枚なら配列 [{ file:"short/01.png", narration }, { file:"short/02.png", narration }, …]（最大3枚。表示する順）
 // スライドは1920×1080（ショートは1080×1920）のPNG。1枚＝1場面にして、画面いっぱいに出し、ナレーションを読み上げる（字幕付き）。
 // パックは指定のフォルダ（Googleドライブ等）に置いたzip（video_pack_*.zip）か、展開したフォルダ（中にvideo.json）から読む。
 // zipの展開は外部ライブラリを使わず、ブラウザ標準のDecompressionStream（deflate-raw）で行う。
@@ -15,7 +16,8 @@ export interface VideoPack {
   tags: string[];
   thumbnailText: string;
   slides: PackSlide[];
-  short: { file: string; narration: string } | null;
+  /** ショートのスライド（1〜3枚。無ければ空） */
+  shorts: { file: string; narration: string }[];
   dict: { word: string; reading: string }[];
 }
 
@@ -75,6 +77,8 @@ export function rootAtVideoJson(files: Map<string, Uint8Array>): Map<string, Uin
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const normPath = (s: string) => s.replace(/\\/g, '/').replace(/^\.?\//, '');
 
+export const MAX_SHORT_SLIDES = 3;
+
 /** video.json を確認して整える。直せない誤りはエラー（理由を並べる） */
 export function parseVideoPack(raw: any): VideoPack {
   const errs: string[] = [];
@@ -90,21 +94,25 @@ export function parseVideoPack(raw: any): VideoPack {
     if (!narration) errs.push(`slides[${i + 1}] に narration（読み上げ文）がありません`);
     slides.push({ file, chapter: str(s?.chapter), narration });
   });
-  let short: VideoPack['short'] = null;
-  if (raw.short && typeof raw.short === 'object') {
-    const file = normPath(str(raw.short.file)), narration = str(raw.short.narration);
-    if (file && narration) short = { file, narration };
-    else if (file || narration) errs.push('short は file と narration の両方が必要です');
-  }
+  // ショート：1枚ならオブジェクト、2〜3枚なら配列（shorts と書いてあっても読む）
+  const rawShort = raw.short ?? raw.shorts;
+  const shortList: any[] = Array.isArray(rawShort) ? rawShort : rawShort && typeof rawShort === 'object' ? [rawShort] : [];
+  if (shortList.length > MAX_SHORT_SLIDES) errs.push(`short のスライドは${MAX_SHORT_SLIDES}枚までです（${shortList.length}枚あります）`);
+  const shorts: VideoPack['shorts'] = [];
+  shortList.slice(0, MAX_SHORT_SLIDES).forEach((x: any, i: number) => {
+    const file = normPath(str(x?.file)), narration = str(x?.narration);
+    if (file && narration) shorts.push({ file, narration });
+    else if (file || narration) errs.push(`short${shortList.length > 1 ? `[${i + 1}]` : ''} は file と narration の両方が必要です`);
+  });
   if (errs.length) throw new Error(`video.json の形式が違います：\n・${errs.join('\n・')}`);
   const tags = (Array.isArray(raw.tags) ? raw.tags : []).map((t: unknown) => str(t).replace(/^#/, '')).filter(Boolean);
   const dict = (Array.isArray(raw.dict) ? raw.dict : []).map((d: any) => ({ word: str(d?.word), reading: str(d?.reading) })).filter((d: { word: string; reading: string }) => d.word && d.reading);
-  return { version: 1, title, description: str(raw.description), tags, thumbnailText: str(raw.thumbnailText), slides, short, dict };
+  return { version: 1, title, description: str(raw.description), tags, thumbnailText: str(raw.thumbnailText), slides, shorts, dict };
 }
 
 /** パックに書かれた画像が、そろっているか（無いファイル名を返す） */
 export function missingFiles(pack: VideoPack, has: (path: string) => boolean): string[] {
-  const need = [...pack.slides.map((s) => s.file), ...(pack.short ? [pack.short.file] : [])];
+  const need = [...pack.slides.map((s) => s.file), ...pack.shorts.map((s) => s.file)];
   return need.filter((f) => !has(f));
 }
 
@@ -140,7 +148,7 @@ export function chapterIndexes(slides: { chapter: string }[]): { titles: string[
  * パックと、保存した画像のid（スライドの順・ショート）から、解説動画のプロジェクトを作る。
  * 読み上げ文（reading）は空にして、ナレーションに読み方辞書を当てたものを読み上げる（パックの文は読み上げ前提で書かれているため）
  */
-export function buildPackProject(pack: VideoPack, imageIds: { slides: string[]; short: string | null; thumb?: string | null }, now = Date.now()): ExplainerProject {
+export function buildPackProject(pack: VideoPack, imageIds: { slides: string[]; shorts: string[]; thumb?: string | null }, now = Date.now()): ExplainerProject {
   const { titles, idx } = chapterIndexes(pack.slides);
   const sid = `${now.toString(36)}`;
   const longScenes: ExplainerScene[] = pack.slides.map((s, i) => ({
@@ -154,10 +162,10 @@ export function buildPackProject(pack: VideoPack, imageIds: { slides: string[]; 
     minSec: 3,
     imageId: imageIds.slides[i] ?? null,
   }));
-  const shortScenes: ExplainerScene[] = pack.short ? [{
-    id: `np-${sid}-short`, title: 'ショート', caption: '', narration: pack.short.narration, reading: '',
-    visual: slideVisual(''), chapter: 0, minSec: 3, imageId: imageIds.short ?? null,
-  }] : [];
+  const shortScenes: ExplainerScene[] = pack.shorts.map((x, i) => ({
+    id: `np-${sid}-short${i + 1}`, title: pack.shorts.length > 1 ? `ショート${i + 1}` : 'ショート', caption: '', narration: x.narration, reading: '',
+    visual: slideVisual(''), chapter: 0, minSec: 3, imageId: imageIds.shorts[i] ?? null,
+  }));
   const chapters: ChapterPlan[] = titles.map((t, i) => ({ title: t, reading: '', role: i === 0 ? 'intro' : i === titles.length - 1 ? 'outro' : 'body', goal: '', keyPoints: '', sceneCount: idx.filter((x) => x === i).length }));
   return {
     version: 1,
@@ -308,7 +316,7 @@ export async function loadPackFiles(files0: Map<string, Uint8Array>): Promise<Lo
   if (miss.length) throw new Error(`パックの中に次の画像がありません：${miss.join('、')}`);
   // 大文字・小文字の違いを吸収した名前にそろえる
   pack.slides = pack.slides.map((s) => ({ ...s, file: resolve(s.file)! }));
-  if (pack.short) pack.short = { ...pack.short, file: resolve(pack.short.file)! };
+  pack.shorts = pack.shorts.map((x) => ({ ...x, file: resolve(x.file)! }));
   const t = thumbInPack(files);
   return { pack, files, thumb: t ? { name: t, bytes: files.get(t)! } : null };
 }
