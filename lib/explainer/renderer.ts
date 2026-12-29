@@ -347,10 +347,10 @@ export class ExplainerRenderer {
     const img = sc && sc.visual.kind === 'slide' && sc.imageId ? this.cfg.images?.[sc.imageId] ?? null : null;
     return img && img.complete && img.naturalWidth ? img : null;
   }
-  /** スライドを置く枠（長尺で字幕を出すときは、下に字幕の帯の分をあける） */
-  private slideBox(img: HTMLImageElement, p: number) {
+  /** スライドを置く枠（長尺で字幕を出すときは、下に字幕の帯の分をあける。ナレーションの無い場面（最初のサムネ）は全面） */
+  private slideBox(img: HTMLImageElement, p: number, sc?: ExplainerScene) {
     const long = this.cfg.format === 'long';
-    const reserve = this.cfg.showSubtitles && long ? 50 : 0; // ショートは全面に置き、字幕はスライドの空いた所（下から約14〜24%）に重ねる
+    const reserve = this.cfg.showSubtitles && long && (sc?.narration || '').trim() ? 50 : 0; // ショートは全面に置き、字幕はスライドの空いた所（下から約14〜24%）に重ねる
     const W = this.LW, H = this.LH - reserve;
     const z = 1 + 0.015 * p; // ゆっくり寄る（上の中央を基準に）
     const s = Math.min(W / img.naturalWidth, H / img.naturalHeight) * z;
@@ -367,10 +367,13 @@ export class ExplainerRenderer {
     c.fillStyle = img ? this.edgeColor(img) : '#ffffff';
     c.fillRect(0, 0, this.LW, this.LH);
     // 前のスライドから重ねて切り替える（クロスフェード）
-    if (prev) { const b = this.slideBox(prev, 1); c.drawImage(prev, b.x, b.y, b.w, b.h); }
+    if (prev) { const b = this.slideBox(prev, 1, prevSc); c.drawImage(prev, b.x, b.y, b.w, b.h); }
     if (img) {
-      const b = this.slideBox(img, p);
-      c.save(); c.globalAlpha = prev ? ease(fadeIn) : Math.max(0.0001, ease(fadeIn));
+      const b = this.slideBox(img, p, sc);
+      // 動画の1コマ目はフェードせずにそのまま出す（最初の場面がサムネのとき、1コマ目からサムネが見えるように）
+      c.save(); c.globalAlpha = i === 0 ? 1 : prev ? ease(fadeIn) : Math.max(0.0001, ease(fadeIn));
+      // 前のスライドと重ねるあいだは、余白の色も一緒に重ねる（切り替え終わりに余白だけ急に変わらないように）
+      if (prev) { c.fillStyle = this.edgeColor(img); c.fillRect(0, 0, this.LW, this.LH); }
       c.drawImage(img, b.x, b.y, b.w, b.h);
       c.restore();
     } else {
@@ -380,8 +383,8 @@ export class ExplainerRenderer {
     }
     this.slideMode = true;
     try {
-      this.subtitle(sc, i, t, 1);
-      this.chapterBar(gt);
+      // ナレーションの無い場面（最初のサムネ）は、字幕・進み具合の帯も出さずに画像だけを見せる
+      if ((sc.narration || '').trim()) { this.subtitle(sc, i, t, 1); this.chapterBar(gt); }
     } finally { this.slideMode = false; }
     c.globalAlpha = 1;
   }

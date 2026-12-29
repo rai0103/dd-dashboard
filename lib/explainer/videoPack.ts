@@ -162,6 +162,7 @@ export function buildPackProject(pack: VideoPack, imageIds: { slides: string[]; 
     minSec: 3,
     imageId: imageIds.slides[i] ?? null,
   }));
+  if (imageIds.thumb) longScenes.unshift(thumbScene(imageIds.thumb, sid));
   const shortScenes: ExplainerScene[] = pack.shorts.map((x, i) => ({
     id: `np-${sid}-short${i + 1}`, title: pack.shorts.length > 1 ? `ショート${i + 1}` : 'ショート', caption: '', narration: x.narration, reading: '',
     visual: slideVisual(''), chapter: 0, minSec: 3, imageId: imageIds.shorts[i] ?? null,
@@ -193,6 +194,19 @@ export function buildPackProject(pack: VideoPack, imageIds: { slides: string[]; 
     notePack: true,
     ...(imageIds.thumb ? { thumbImageId: imageIds.thumb } : {}),
   } as ExplainerProject;
+}
+
+// ---------------- 最初のサムネの場面 ----------------
+export const THUMB_SCENE_KEY = 'notepack:thumb';
+/** 動画の最初に出すサムネの場面（ナレーションなしで3秒。字幕・帯は出さない） */
+export function thumbScene(imageId: string, sid = Date.now().toString(36)): ExplainerScene {
+  return { id: `np-${sid}-thumb`, title: '00 サムネ', caption: '', narration: '', reading: '', visual: slideVisual(''), chapter: 0, minSec: 3, imageId, fixedKey: THUMB_SCENE_KEY };
+}
+/** 動画パックの台本の、完成したサムネ（thumbImageId）と最初のサムネの場面をそろえる（差し替え・外したときに使う） */
+export function withThumbImage<T extends ExplainerProject>(p: T, imageId: string | null): T {
+  const rest = (p.longScenes || []).filter((s) => s.fixedKey !== THUMB_SCENE_KEY);
+  const longScenes = p.notePack && imageId ? [thumbScene(imageId), ...rest] : rest;
+  return { ...p, thumbImageId: imageId, longScenes };
 }
 
 // ---------------- 概要欄の章（チャプター） ----------------

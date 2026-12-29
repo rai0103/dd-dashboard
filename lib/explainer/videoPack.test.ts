@@ -128,3 +128,20 @@ test('ショート：1枚（オブジェクト）でも2〜3枚（配列）で�
   assert.equal(parseVideoPack({ ...vj, short: undefined }).shorts.length, 0);
   assert.throws(() => parseVideoPack({ ...vj, short: [1, 2, 3, 4].map((n) => ({ file: `short/0${n}.png`, narration: 'x' })) }), /3枚まで/);
 });
+
+test('最初のサムネの場面：サムネがあれば長尺の先頭に入れ、差し替え・外すと場面もそろう', async () => {
+  const { withThumbImage, THUMB_SCENE_KEY } = await import('./videoPack.ts');
+  const pack = parseVideoPack(vj);
+  const p = buildPackProject(pack, { slides: ['a', 'b', 'c', 'd'], shorts: ['s'], thumb: 't' }, 1);
+  assert.equal(p.longScenes.length, 5);
+  assert.deepEqual([p.longScenes[0].fixedKey, p.longScenes[0].imageId, p.longScenes[0].narration, p.longScenes[0].chapter], [THUMB_SCENE_KEY, 't', '', 0]);
+  assert.equal(p.shortScenes.length, 1); // ショートには入れない
+  const q = withThumbImage(p, 'u');
+  assert.equal(q.longScenes.length, 5); assert.equal(q.longScenes[0].imageId, 'u'); assert.equal(q.thumbImageId, 'u');
+  const r = withThumbImage(q, null);
+  assert.equal(r.longScenes.length, 4); assert.equal(r.longScenes[0].imageId, 'a'); assert.equal(r.thumbImageId, null);
+  assert.equal(buildPackProject(pack, { slides: ['a', 'b', 'c', 'd'], shorts: [] }, 1).longScenes.length, 4);
+  // 章の目次：サムネの場面は「はじめに」に含まれる
+  const stamps = chapterStamps(p.longScenes, p.chapters.map((c) => c.title), [3, 20, 30, 40, 20]);
+  assert.deepEqual(stamps, ['0:00 はじめに', '0:23 結論', '1:33 まとめ']);
+});

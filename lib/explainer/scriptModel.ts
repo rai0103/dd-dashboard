@@ -252,7 +252,7 @@ export function lintScenes(scenes: ExplainerScene[], refTexts: string[], sceneSe
     if (DATA_KINDS.has(k) && !sc.visual.source.trim()) out.push({ sceneIndex: i, level: 'warn', message: '数値を使う図解に出典がありません' });
     const ov = findVerbatimOverlaps(sc.narration, refTexts);
     if (ov.length) out.push({ sceneIndex: i, level: 'warn', message: `参考資料の文章とほぼ同じ箇所があります（言い換えを推奨）：「${ov[0].slice(0, 24)}…」` });
-    if (i > 0 && scenes[i - 1].visual.kind === k && k !== 'chapter') out.push({ sceneIndex: i, level: 'info', message: '前の場面と同じ種類の図解が続いています' });
+    if (i > 0 && scenes[i - 1].visual.kind === k && k !== 'chapter' && k !== 'slide') out.push({ sceneIndex: i, level: 'info', message: '前の場面と同じ種類の図解が続いています' });
     const sec = sceneSecs[i];
     if (sec && sec >= 24 && k !== 'sources') out.push({ sceneIndex: i, level: 'info', message: `場面が長め（${Math.round(sec)}秒）です。分けると飽きにくくなります` });
     if (k === 'image' && !sc.imageId) out.push({ sceneIndex: i, level: 'info', message: '画像が未追加のため、イメージ図で代用しています' });

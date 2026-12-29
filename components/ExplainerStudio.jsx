@@ -20,7 +20,7 @@ import { slotSettings, removeKeywordFromSlot, prefersToday } from "@/lib/explain
 import NarrMixedBox from "@/components/NarrMixedBox";
 import FreeImagePicker from "@/components/FreeImagePicker";
 import NotePackLoader from "@/components/NotePackLoader";
-import { chapterStamps, withChapterStamps, finishedThumbBlob } from "@/lib/explainer/videoPack";
+import { chapterStamps, withChapterStamps, finishedThumbBlob, withThumbImage } from "@/lib/explainer/videoPack";
 import LowPolyModal from "@/components/LowPolyModal";
 import { blurImage } from "@/lib/explainer/blur";
 import { lowPolyImage } from "@/lib/explainer/lowPoly";
@@ -125,6 +125,8 @@ let ttsSource = (() => { try { return localStorage.getItem(TTS_SOURCE_KEY) === "
 const ttsText = (sc) => addTtsPausesWithDates(ttsSource === "narration" || sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(ttsReading(sc), sc.narration), sc.narration, getReadingDict())), sc.narration), sc.narration);
 // 声ごとの読み上げ文：Googleの声（Chirp3 等）は、ひらがなだけの文で語の切れ目を取り違えて別の音で読むことがあるため、
 // 読み方辞書に登録した語の読みをカタカナにして渡す（12/18：「ていあん」が「えんいん」のように読まれた）
+/** ナレーションの無い場面（動画パックの最初のサムネ）：音声を作らず、最低の秒数だけ見せる */
+const silentScene = (sc) => !String(sc?.narration || "").trim();
 const ttsTextFor = (sc, voice) => (String(voice || "").startsWith("google:") ? katakanaDictWords(ttsText(sc), sc.narration || "", getReadingDict()) : ttsText(sc));
 // テキスト欄の高さを中身に合わせる（スクロールバーを出さずに全文を表示する）
 /** 画像ファイルを、長い辺が maxSide 以下のJPEG（base64）にする（AIに参考画像として渡すため。大きすぎる画像は送らない） */
@@ -2136,6 +2138,7 @@ export default function ExplainerStudio() {
         if (isStale?.()) return;
         const i = next++;
         try {
+          if (silentScene(list[i])) { done++; onStep?.(done, list.length); continue; } // ナレーションの無い場面（動画パックの最初のサムネ）は音声を作らない
           const job = mixer().fetchNarrationBufferSmart(ttsTextFor(list[i], voice), rate0, voice, pitch, fb);
           const { buffer, usedFallback } = timeoutSec
             ? await Promise.race([job, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(`場面${i + 1}のナレーション音声が${timeoutSec}秒たってもできません。AivisSpeech（使っている場合）と、dd-dashboard serverの画面にエラーが出ていないか確認してください。`), { code: "TTS_TIMEOUT" })), timeoutSec * 1000))])
@@ -2183,13 +2186,13 @@ export default function ExplainerStudio() {
     if (new URLSearchParams(window.location.search).get("autodraft") === "1") return; // 夜間の自動ドラフトでは作らない（音声はドラフトに残らないため）
     const token = ++warmTokenRef.current;
     const list = scenes;
-    const missing = list.filter((sc) => !mixer().hasNarration(ttsTextFor(sc, voiceIndex), rate, voiceIndex, pitch)).length;
+    const missing = list.filter((sc) => !silentScene(sc) && !mixer().hasNarration(ttsTextFor(sc, voiceIndex), rate, voiceIndex, pitch)).length;
     const t = setTimeout(async () => {
       if (warmTokenRef.current !== token) return;
       if (missing) setNarrWarm({ done: list.length - missing, total: list.length });
       let r;
       try {
-        r = await synthNarrations(list, { isStale: () => warmTokenRef.current !== token, onStep: () => { if (warmTokenRef.current === token) setNarrWarm({ done: list.filter((sc) => mixer().hasNarration(ttsTextFor(sc, voiceIndex), rate, voiceIndex, pitch)).length, total: list.length }); } });
+        r = await synthNarrations(list, { isStale: () => warmTokenRef.current !== token, onStep: () => { if (warmTokenRef.current === token) setNarrWarm({ done: list.filter((sc) => silentScene(sc) || mixer().hasNarration(ttsTextFor(sc, voiceIndex), rate, voiceIndex, pitch)).length, total: list.length }); } });
       } catch (e) { r = null; }
       if (warmTokenRef.current !== token) return;
       setNarrWarm(null);
@@ -2435,7 +2438,7 @@ export default function ExplainerStudio() {
     if (!file || !file.type.startsWith("image/")) return;
     const im = await saveImage(file, `完成したサムネ（${file.name}）`);
     await refreshImages();
-    setProject((p) => (p ? { ...p, thumbImageId: im.id } : p));
+    setProject((p) => (p ? withThumbImage(p, im.id) : p)); // 動画パックの台本は、最初のサムネの場面も差し替える
   };
   const thumbAiRef = useRef(0);
   const runThumbAi = async () => {
@@ -3497,7 +3500,7 @@ export default function ExplainerStudio() {
                       <label className="text-[11px] px-2 py-1 rounded flex items-center gap-1" style={btn()}><Upload size={11} /> {packThumbEl ? "別の画像にする" : "完成したサムネの画像を選ぶ"}
                         <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) setPackThumbFile(f); }} />
                       </label>
-                      {project?.thumbImageId && <button onClick={() => setProject((p) => (p ? { ...p, thumbImageId: null } : p))} className="text-[11px] px-2 py-1 rounded" style={btn()}>外して、下の構成で作る</button>}
+                      {project?.thumbImageId && <button onClick={() => setProject((p) => (p ? withThumbImage(p, null) : p))} className="text-[11px] px-2 py-1 rounded" style={btn()}>外して、下の構成で作る</button>}
                     </div>
                   </div>
                   <ThumbEditor C={C} design={thumbDesign} onChange={setThumbDesign} sources={thumbSources} getSource={getThumbSource} aiBusy={thumbAiBusy} aiNote={thumbAiNote} onAi={runThumbAi} onSave={saveDesignedThumb} saveNote={thumbSaveNote} onBack={() => setThumbMode(false)} />
