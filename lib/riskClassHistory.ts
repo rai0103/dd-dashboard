@@ -13,10 +13,10 @@
 export const RISK_CLASSES = ["A", "B", "C", "D", "E"] as const;
 export type RiskClass = (typeof RISK_CLASSES)[number];
 export type ClassValues = Record<RiskClass, number>;
-export interface RecordedMonth extends ClassValues { at: string }
+export interface RecordedMonth extends ClassValues { at: string; /** csv＝過去の月末の楽天CSVから追加した月 */ src?: "csv" }
 export type RiskClassHistory = Record<string, RecordedMonth>; // { "YYYY-MM": { A..E（円）, at（保存した日時） } }
 export interface ClassHolding { name: string; rank: string; amount: number; owner?: string }
-export interface MonthRow { month: string; values: ClassValues; total: number; source: "recorded" | "estimated" }
+export interface MonthRow { month: string; values: ClassValues; total: number; source: "recorded" | "csv" | "estimated" }
 
 const zero = (): ClassValues => ({ A: 0, B: 0, C: 0, D: 0, E: 0 });
 const isClass = (r: string): r is RiskClass => (RISK_CLASSES as readonly string[]).includes(r);
@@ -101,7 +101,7 @@ export function monthlyClassRows(o: {
     const v = zero();
     for (const c of RISK_CLASSES) v[c] = Number(r[c]) || 0;
     const total = RISK_CLASSES.reduce((s, c) => s + v[c], 0);
-    if (total > 0) rows.set(month, { month, values: v, total, source: "recorded" });
+    if (total > 0) rows.set(month, { month, values: v, total, source: r.src === "csv" ? "csv" : "recorded" });
   }
   return [...rows.values()].sort((a, b) => a.month.localeCompare(b.month));
 }
@@ -121,6 +121,23 @@ export function monthOfAsOf(date: string): string | null {
 export function dataMonth(asOfDates: (string | null | undefined)[], today: string): string {
   const latest = asOfDates.filter((d): d is string => !!d && /^\d{4}-\d{2}-\d{2}/.test(d)).sort().pop();
   return (latest && monthOfAsOf(latest)) || today.slice(0, 7);
+}
+
+/** グラフの最初の月：2026年11月か、それより前に追加した月があればその月 */
+export function displayStartMonth(history: RiskClassHistory | null | undefined): string {
+  const ks = Object.keys(history ?? {}).filter((k) => /^\d{4}-\d{2}$/.test(k)).sort();
+  return ks.length && ks[0] < RISK_CLASS_START_MONTH ? ks[0] : RISK_CLASS_START_MONTH;
+}
+
+/**
+ * 過去の月末の楽天CSVから、その月の記録を作る：楽天証券はCSVのA〜E、楽天証券以外（moomoo・大和・Coin Check・iDeCo）は
+ * いまの値（投資収支Excelの最新の月末＝直近の月末の値）をそのまま使う。
+ */
+export function addPastMonth(history: RiskClassHistory | null | undefined, month: string, rakuten: ClassValues, others: ClassValues, at: string): RiskClassHistory | null {
+  const v = zero();
+  for (const c of RISK_CLASSES) v[c] = Math.round((Number(rakuten[c]) || 0) + (Number(others[c]) || 0));
+  if (!/^\d{4}-\d{2}$/.test(month) || !(RISK_CLASSES.reduce((s, c) => s + v[c], 0) > 0)) return null;
+  return { ...(history ?? {}), [month]: { ...v, at, src: "csv" } };
 }
 
 /** その月の記録を足す・更新する。値が変わらなければ null（保存しない） */

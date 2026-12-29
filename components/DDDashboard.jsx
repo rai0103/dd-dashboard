@@ -21,7 +21,7 @@ import { formatPct, calendarYearPrincipalChanges, calendarYearPriceTwr, calendar
 import { fxExposureOf } from "@/lib/fxExposure";
 import { isStaleSince } from "@/lib/marketClock";
 import { amountsByClass, largestRemainderPercent, allocationDiff, topHoldingsByClass, ddLabel } from "@/lib/currentAllocation";
-import { RISK_CLASSES, classMixByAccount, monthlyClassRows, recordMonth, snapshotMixes, excelAccountOf, toPercentRow, dataMonth, RISK_CLASS_START_MONTH } from "@/lib/riskClassHistory";
+import { RISK_CLASSES, classMixByAccount, monthlyClassRows, recordMonth, snapshotMixes, excelAccountOf, toPercentRow, dataMonth, RISK_CLASS_START_MONTH, RAKUTEN_ACCOUNT, addPastMonth, displayStartMonth, monthOfAsOf } from "@/lib/riskClassHistory";
 import { computeAccelSensor, summarizeAccelForVideo, summarizeAthPaceForVideo } from "@/lib/accelSensor";
 import { summarizeRollingReturnsForVideo } from "@/lib/rollingReturn";
 import { summarizeDailyMoveBucketsForVideo } from "@/lib/dailyMoveBuckets";
@@ -8847,7 +8847,7 @@ function RiskClassHistoryTooltip({ active, payload, mode, yen }) {
   const p = payload[0].payload;
   return (
     <div className="rounded px-2 py-1.5 text-[11px]" style={{ background: C.panel, border: `1px solid ${C.border}`, color: C.text }}>
-      <div className="font-semibold mb-0.5">{p.month.replace("-", "/")}　<span style={{ color: p.est ? C.amber : C.teal }}>{p.est ? "推定" : "記録"}</span></div>
+      <div className="font-semibold mb-0.5">{p.month.replace("-", "/")}　<span style={{ color: p.est ? C.amber : p.src === "csv" ? C.blue : C.teal }}>{p.est ? "推定" : p.src === "csv" ? "楽天CSVから追加" : "記録"}</span></div>
       {[...RISK_CLASSES].reverse().map((c) => (
         <div key={c} className="flex items-center gap-1.5 mono">
           <span style={{ width: 8, height: 8, background: rankColor(c), display: "inline-block" }} />
@@ -8870,8 +8870,46 @@ function riskClassAmountTicks(maxTotal) {
   return ticks;
 }
 const fmtRiskAxis = (v) => (v >= 1e8 ? `${+(v / 1e8).toFixed(2)}億` : `${Math.round(v / 10000).toLocaleString()}万`);
-function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorded, range, yen }) {
+function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorded, onSaveRecorded, categoryDefaultRanks = {}, overrides = {}, range, yen }) {
   const [mode, setMode] = useState("pct"); // pct＝構成比（%）／amount＝金額
+  const startMonth = displayStartMonth(recorded);
+  // [過去の月末の楽天CSV] 楽天証券はCSV（いつもの取り込みと同じ分類：カテゴリー別ランク設定→銘柄ごとの修正）、
+  // 楽天証券以外はいまの値（投資収支Excelの最新の月末＝直近の月末の値。スクショ取込の口座はその取込の値）で、その月の記録を作る。保有データは変えない
+  const [pastMsg, setPastMsg] = useState(null);
+  const othersNow = useMemo(() => {
+    const replaced = aggregateLabelsReplacedByBrokers(holdings);
+    const virt = buildVirtualHoldingsFromInvestmentPerformance(data).filter((h) => !replaced.has(h.name));
+    return amountsByClass([...holdings, ...virt].filter((h) => excelAccountOf(h.owner) !== RAKUTEN_ACCOUNT));
+  }, [holdings, data]);
+  const importPastCsv = async (files) => {
+    const byMonth = new Map(), ng = [];
+    for (const f of files) {
+      try {
+        const date = detectDateFromFileName(f.name), owner = detectOwnerFromFileName(f.name);
+        const month = date ? monthOfAsOf(date) : null;
+        if (!month) { ng.push(`${f.name}（ファイル名に日付（例：20261031）がありません）`); continue; }
+        if (!owner) { ng.push(`${f.name}（ファイル名に口座主（shin／saki）がありません）`); continue; }
+        const rows = expandGoldPlusSplits(parseRakutenCSV(decodeShiftJIS(await f.arrayBuffer()))).map((r) => ({ ...r, rank: categoryDefaultRanks[r.category] ?? r.rank })).map((r) => (overrides[r.name] ? { ...r, ...overrides[r.name] } : r));
+        if (!rows.length) { ng.push(`${f.name}（銘柄・評価額の列が見つかりません）`); continue; }
+        const e = byMonth.get(month) ?? { owners: new Map() };
+        e.owners.set(owner, amountsByClass(rows));
+        byMonth.set(month, e);
+      } catch (err) { ng.push(`${f.name}（読めませんでした）`); }
+    }
+    let next = recorded;
+    const ok = [];
+    for (const [month, e] of [...byMonth.entries()].sort()) {
+      const rak = { A: 0, B: 0, C: 0, D: 0, E: 0 };
+      for (const v of e.owners.values()) for (const c of RISK_CLASSES) rak[c] += v[c];
+      const r = addPastMonth(next, month, rak, othersNow, new Date().toISOString());
+      if (!r) { ng.push(`${month}（A〜Eの評価額がありません）`); continue; }
+      next = r;
+      const missing = RAKUTEN_OWNERS.filter((o) => !e.owners.has(o)).map(ownerDisplayLabel);
+      ok.push(`${month.replace("-", "/")}（${[...e.owners.keys()].map(ownerDisplayLabel).join("・")}${missing.length ? `。${missing.join("・")}のCSVが無いため含みません` : ""}）`);
+    }
+    if (ok.length) await onSaveRecorded?.(next);
+    setPastMsg({ ok, ng });
+  };
   const rows = useMemo(() => {
     const rankByName = new Map(holdings.map((h) => [h.name, h.rank]));
     const snaps = Object.entries(brokerHoldingHistory || {}).flatMap(([key, list]) => {
@@ -8880,17 +8918,18 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
     });
     return monthlyClassRows({ accountSeries: data?.accountSeries ?? [], mixes: classMixByAccount(holdings), fixedRank: RISK_CLASS_FIXED_RANK, monthMixes: snapshotMixes(snaps, (n) => rankByName.get(n)), recorded });
   }, [data, holdings, brokerHoldingHistory, recorded]);
-  const shown = useMemo(() => rows.filter((r) => r.month >= RISK_CLASS_START_MONTH && (!range?.start || r.month >= `${range.start}-01`) && (!range?.end || r.month <= `${range.end}-12`)), [rows, range]);
+  const shown = useMemo(() => rows.filter((r) => r.month >= startMonth && (!range?.start || r.month >= `${range.start}-01`) && (!range?.end || r.month <= `${range.end}-12`)), [rows, range, startMonth]);
   const chartData = useMemo(() => shown.map((r) => {
     const pct = toPercentRow(r);
-    return { month: r.month, est: r.source === "estimated", total: r.total, pct, amt: r.values, ...(mode === "pct" ? pct : r.values) };
+    return { month: r.month, src: r.source, est: r.source === "estimated", total: r.total, pct, amt: r.values, ...(mode === "pct" ? pct : r.values) };
   }), [shown, mode]);
   const nEst = shown.filter((r) => r.source === "estimated").length;
+  const csvMonths = shown.filter((r) => r.source === "csv").map((r) => r.month.replace("-", "/"));
   const amountTicks = useMemo(() => riskClassAmountTicks(Math.max(0, ...shown.map((r) => r.total))), [shown]);
   return (
     <div>
       <div className="flex items-center gap-2 mb-2 flex-wrap">
-        <div className="text-xs font-semibold">リスククラス（A〜E）の推移（{RISK_CLASS_START_MONTH.replace("-", "年").replace(/年0?/, "年")}月末から・毎月の月末の値）</div>
+        <div className="text-xs font-semibold">リスククラス（A〜E）の推移（{startMonth.replace("-", "年").replace(/年0?/, "年")}月末から・毎月の月末の値）</div>
         <div className="ml-auto flex rounded overflow-hidden" style={{ border: `1px solid ${C.border}` }}>
           {[["pct", "構成比"], ["amount", "金額"]].map(([k, l]) => (
             <button key={k} onClick={() => setMode(k)} className="text-[10px] px-2 py-0.5" style={{ background: mode === k ? C.teal : "transparent", color: mode === k ? C.bg : C.textMuted, border: "none", cursor: "pointer" }}>{l}</button>
@@ -8922,15 +8961,28 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
           </div>
           <div className="text-[10px] mt-1 space-y-0.5" style={{ color: C.textDim }}>
             <div>※濃い色の月は、記録したその月のA〜E評価額です（A〜E配分乖離と同じ合算済みの保有データ）。月末の残高のCSV等を取り込むと、その月の値が月末の値に更新されます（月初3日以内の日付の取り込みは前月末の値として記録）。</div>
+            {csvMonths.length > 0 && <div>※{csvMonths.join("・")}は、過去の月末の楽天CSVから追加した月です（楽天証券以外の口座は、追加したときの値＝直近の月末の値を使っています）。</div>}
             {nEst > 0 && <div>※薄い色の月（{nEst}か月）は、記録が無いため推定です。投資収支Excelの口座別評価額（月末）を、いまの口座ごとのA〜Eの内訳で分けています。</div>}
           </div>
         </>
       ) : <div className="text-xs" style={{ color: C.textDim }}>表示できる月がありません（投資収支Excelの口座別評価額か、保有データの取り込みが必要です）。</div>}
+      <div className="mt-2 flex items-center gap-2 flex-wrap">
+        <label className="text-[10px] px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer" style={{ color: C.teal, border: `1px solid ${C.teal}66` }} title="過去の月末の楽天証券の残高CSV（例：assetbalance(all)_20261031_shin.csv と _saki.csv）から、その月の棒を追加します。楽天証券以外の口座は、いまの値（直近の月末の値）を使います。保有データは変わりません">
+          <Upload size={10} /> 過去の月末の楽天CSVで月を追加（私・妻の2ファイル）
+          <input type="file" accept=".csv,text/csv" multiple style={{ display: "none" }} onChange={(e) => { const fs = [...(e.target.files || [])]; e.target.value = ""; if (fs.length) importPastCsv(fs); }} />
+        </label>
+        {pastMsg && (
+          <span className="text-[10px]" style={{ lineHeight: 1.6 }}>
+            {pastMsg.ok.length > 0 && <span style={{ color: C.teal }}>追加しました：{pastMsg.ok.join("、")}　</span>}
+            {pastMsg.ng.length > 0 && <span style={{ color: C.rust }}>追加できませんでした：{pastMsg.ng.join("、")}</span>}
+          </span>
+        )}
+      </div>
     </div>
   );
 }
 
-function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdingsAsOf = {}, brokerHoldingHistory = {}, brokerSummaries = {}, riskClassHistory = null, onOpenUpload, onReset, tradeHistory = null, onSaveTradeHistory, onResetTradeHistory }) {
+function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdingsAsOf = {}, brokerHoldingHistory = {}, brokerSummaries = {}, riskClassHistory = null, onSaveRiskClassHistory, categoryDefaultRanks = {}, overrides = {}, onOpenUpload, onReset, tradeHistory = null, onSaveTradeHistory, onResetTradeHistory }) {
   const yen = (v) => (v == null ? "—" : `¥${Math.round(v).toLocaleString()}`);
   const allSeries = data?.series ?? [];
   // [表示期間] グラフ・表の開始年／終了年（ブラウザに覚えておく）。起点は開始年の前年末（その年の成績も見えるように）
@@ -9224,7 +9276,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
         ) : <div className="text-xs" style={{ color: C.textDim }}>口座別データがありません。</div>}
       </div>
 
-      <RiskClassHistorySection data={data} holdings={holdings} brokerHoldingHistory={brokerHoldingHistory} recorded={riskClassHistory} range={range} yen={yen} />
+      <RiskClassHistorySection data={data} holdings={holdings} brokerHoldingHistory={brokerHoldingHistory} recorded={riskClassHistory} onSaveRecorded={onSaveRiskClassHistory} categoryDefaultRanks={categoryDefaultRanks} overrides={overrides} range={range} yen={yen} />
 
       <div>
         <div className="text-xs font-semibold mb-2">FIREトライアル</div>
@@ -9307,7 +9359,11 @@ export default function DDDashboard() {
   const [holdings, setHoldings] = useState(HOLDINGS_DEFAULT);
   const [holdingsSource, setHoldingsSource] = useState("seed");
   const [holdingsAsOf, setHoldingsAsOf] = useState({}); // 口座主ごとの最新CSVデータ日付（YYYY-MM-DD）。楽天証券CSVのファイル名から検出。
-  const [riskClassHistory, setRiskClassHistory] = useState(null); // 月ごとのA〜E評価額の記録（実績パフォーマンス「リスククラスの推移」。lib/riskClassHistory.ts）
+  const [riskClassHistory, setRiskClassHistory] = useState(null);
+  const handleSaveRiskClassHistory = async (next) => {
+    setRiskClassHistory(next);
+    try { await storage.set("risk_class_history", JSON.stringify(next || {})); scheduleSyncPush(setSyncOk); } catch (e) { /* storage unavailable */ }
+  }; // 月ごとのA〜E評価額の記録（実績パフォーマンス「リスククラスの推移」。lib/riskClassHistory.ts）
   const [brokerHoldingHistory, setBrokerHoldingHistory] = useState({}); // 取り込みごとの銘柄別評価額（⑦の前月比・前年末比用）。{ [broker.key]: [{ date, items }] }
   const [brokerSummaries, setBrokerSummaries] = useState({}); // 証券会社スクショ取込の口座サマリー（iDeCoの評価損益・運用利回り・リスクなど）。{ [broker.key]: BrokerSummary }
   const [overrides, setOverrides] = useState({});
@@ -10269,7 +10325,7 @@ export default function DDDashboard() {
       {modal?.type === "ddTable" && <FullScreenModal title="DD毎のA〜E配分表" onClose={() => setModal(null)}><DDTableContent modelRow={d.modelRow} modelRows={d.trackRecord.dynamicModelRows} holdings={holdings} actualHoldings={combinedHoldings} currentDD={d.currentDD} asOfLabel={holdingsDateLabel} lastSyncedLabel={lastSyncedLabel} /></FullScreenModal>}
       {modal?.type === "modelDebug" && <FullScreenModal title="動的配分モデル デバッグビュー" onClose={() => setModal(null)}><ModelDebugContent d={d} dQqq={dQqq} qqqAmplification={qqqAmplification} /></FullScreenModal>}
       {modal?.type === "investmentUpload" && <FullScreenModal title="投資収支Excel アップロード" onClose={() => setModal(null)}><InvestmentUploadModalContent existing={investmentPerformance} onSave={handleSaveInvestmentPerformance} onClose={() => setModal(null)} /></FullScreenModal>}
-      {modal?.type === "investmentPerformance" && <FullScreenModal title="実績パフォーマンス" onClose={() => setModal(null)}><InvestmentPerformanceModalContent tradeHistory={tradeHistory} onSaveTradeHistory={handleSaveTradeHistory} onResetTradeHistory={handleResetTradeHistory} data={investmentPerformance} d={d} dQqq={dQqq} holdings={holdings} holdingsAsOf={holdingsAsOf} brokerHoldingHistory={brokerHoldingHistory} brokerSummaries={brokerSummaries} riskClassHistory={riskClassHistory} onOpenUpload={() => setModal({ type: "investmentUpload" })} onReset={() => { if (window.confirm("投資収支データを削除しますか？")) { handleResetInvestmentPerformance(); setModal(null); } }} /></FullScreenModal>}
+      {modal?.type === "investmentPerformance" && <FullScreenModal title="実績パフォーマンス" onClose={() => setModal(null)}><InvestmentPerformanceModalContent tradeHistory={tradeHistory} onSaveTradeHistory={handleSaveTradeHistory} onResetTradeHistory={handleResetTradeHistory} data={investmentPerformance} d={d} dQqq={dQqq} holdings={holdings} holdingsAsOf={holdingsAsOf} brokerHoldingHistory={brokerHoldingHistory} brokerSummaries={brokerSummaries} riskClassHistory={riskClassHistory} onSaveRiskClassHistory={handleSaveRiskClassHistory} categoryDefaultRanks={categoryDefaultRanks} overrides={overrides} onOpenUpload={() => setModal({ type: "investmentUpload" })} onReset={() => { if (window.confirm("投資収支データを削除しますか？")) { handleResetInvestmentPerformance(); setModal(null); } }} /></FullScreenModal>}
       {modal?.type === "rank" && <FullScreenModal title={`${modal.rank}ランクの保有銘柄`} onClose={() => setModal(null)}><RankHoldingsContent rank={modal.rank} holdings={holdings} onEditHolding={handleHoldingFieldEdit} onDeleteHolding={handleDeleteHolding} /></FullScreenModal>}
       {modal?.type === "crash" && <FullScreenModal title={`${crashDisplayName(modal.crash)}（${modal.crash.start} 〜）と現状の比較`} onClose={() => setModal(null)}><CrashModalContent crash={crashPool.find((c) => c.id === modal.crash.id) ?? modal.crash} daysSinceATH={d.daysSinceATH} currentDD={d.currentDD} currentEpisodeCurve={d.currentEpisodeCurve} qqqFull={dQqq?.FULL ?? null} goldFull={goldSeries} allCrashes={historicalCrashes} onJump={(c) => setModal({ type: "crash", crash: c })} /></FullScreenModal>}
       {modal?.type === "ddChart" && <FullScreenModal title={chartSourceTitle(chartSource)} onClose={() => setModal(null)}><DDChartModalContent initialTab={chartTab} chartData={chartData} rangeDays={rangeDays} d={d} hidden={hidden} toggle={toggle} period={period} setPeriod={setPeriod} periodStats={periodStats} historicalCrashes={historicalCrashes} selectedCrash={selectedCrash} onSelectCrash={handleSelectCrash} comparisonData={comparisonData} hiddenCrash={hiddenCrash} toggleCrash={toggleCrash} crashLegendItems={crashLegendItems} dQqq={dQqq} qqqChartData={qqqChartData} qqqRangeDays={qqqRangeDays} qqqPeriodStats={qqqPeriodStats} goldView={goldView} sourceViews={sourceViews} chartSources={chartSources} onToggleChartSource={toggleChartSource} yearCompare={yearCompare} setYearCompare={setYearCompare} /></FullScreenModal>}

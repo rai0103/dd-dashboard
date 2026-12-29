@@ -69,3 +69,15 @@ test("記録する月＝保有データの基準日の月（月初3日以内は�
   const n = recordMonth(h, "2026-11", v, "new")!;
   assert.deepEqual(Object.keys(n), ["2026-11"]);
 });
+
+test("過去の月末の楽天CSVから月を追加：楽天＋楽天以外（いまの値）、表示の最初の月も前へ", async () => {
+  const { addPastMonth, displayStartMonth } = await import("./riskClassHistory.ts");
+  assert.equal(displayStartMonth(null), "2026-11");
+  const h = addPastMonth({ "2026-12": { A: 1, B: 0, C: 0, D: 0, E: 0, at: "x" } }, "2026-10", { A: 10, B: 0, C: 20, D: 0, E: 0 }, { A: 0, B: 5, C: 0, D: 0, E: 1 }, "t")!;
+  assert.deepEqual(h["2026-10"], { A: 10, B: 5, C: 20, D: 0, E: 1, at: "t", src: "csv" });
+  assert.equal(displayStartMonth(h), "2026-10");
+  const rows = monthlyClassRows({ accountSeries: [], mixes: {}, fixedRank: {}, recorded: h });
+  assert.deepEqual(rows.map((r) => [r.month, r.source]), [["2026-10", "csv"], ["2026-12", "recorded"]]);
+  // その後の記録（12月）で、10月は消えない
+  assert.ok(recordMonth(h, "2026-12", { A: 2, B: 0, C: 0, D: 0, E: 0 }, "u")!["2026-10"]);
+});
