@@ -118,7 +118,11 @@ const NARR_CONCURRENCY = 3;
 // 読み上げ文の空白（手で直したときに入ったもの）は、音声合成が語の切れ目を取り違えるもとになるので除く。
 // 読み方辞書の語の「は」（波及＝はきゅう 等）は「ハ」にして、助詞の「わ」と読まれないようにする
 const ttsReading = (sc) => String(sc.reading || "").replace(/[\s\u3000]+/g, "");
-const ttsText = (sc) => addTtsPausesWithDates(sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(ttsReading(sc), sc.narration), sc.narration, getReadingDict())), sc.narration), sc.narration);
+// 読み上げに使う文：reading＝読み上げ文（ひらがな）／narration＝ナレーション（漢字の文）に読み方辞書を当てたもの。
+// 漢字の文のほうが、音声合成が語の区切り・アクセントを決めやすく、なめらかに読む（動画パックで確認）。読み間違えた語は読み方辞書に足す
+const TTS_SOURCE_KEY = "explainer-tts-source-v1";
+let ttsSource = (() => { try { return localStorage.getItem(TTS_SOURCE_KEY) === "narration" ? "narration" : "reading"; } catch (e) { return "reading"; } })();
+const ttsText = (sc) => addTtsPausesWithDates(ttsSource === "narration" || sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(ttsReading(sc), sc.narration), sc.narration, getReadingDict())), sc.narration), sc.narration);
 // 声ごとの読み上げ文：Googleの声（Chirp3 等）は、ひらがなだけの文で語の切れ目を取り違えて別の音で読むことがあるため、
 // 読み方辞書に登録した語の読みをカタカナにして渡す（12/18：「ていあん」が「えんいん」のように読まれた）
 const ttsTextFor = (sc, voice) => (String(voice || "").startsWith("google:") ? katakanaDictWords(ttsText(sc), sc.narration || "", getReadingDict()) : ttsText(sc));
@@ -1979,6 +1983,9 @@ export default function ExplainerStudio() {
   const handleBackgroundDelete = async (id) => { await deleteBackground(id, true); if (activeBackgroundId === id) setActiveBackgroundId(""); refreshBackgrounds(); };
 
   const [showSubtitles, setShowSubtitles] = useState(true);
+  const [ttsSrc, setTtsSrcState] = useState("reading");
+  useEffect(() => { setTtsSrcState(ttsSource); }, []); // 保存した設定は表示のあとで反映（静的に書き出したHTMLと食い違わないように）
+  const setTtsSrc = (v) => { ttsSource = v; setTtsSrcState(v); try { localStorage.setItem(TTS_SOURCE_KEY, v); } catch (e) { /* ignore */ } };
   // 参考資料：既定では動画に入れず、概要欄にだけ記載する（入れる場合は長尺の最後に「参考資料」の場面を足す）
   const [sourcesInVideo, setSourcesInVideoState] = useState(() => { try { return localStorage.getItem("explainer-sources-in-video-v1") === "1"; } catch (e) { return false; } });
   // スライドに出す画像の表記
@@ -3464,6 +3471,7 @@ export default function ExplainerStudio() {
                 </div>
                 <label className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textDim }}><input type="checkbox" checked={sourcesInVideo} onChange={(e) => setSourcesInVideo(e.target.checked)} /> 動画に出典を表示（各スライドの「出典：…」と長尺の最後の「参考資料」の場面。オフでも概要欄には記載します）</label>
                 <label className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textDim }}><input type="checkbox" checked={showSubtitles} onChange={(e) => setShowSubtitles(e.target.checked)} /> 字幕（ナレーション）を表示（オフでテロップ）</label>
+                <label className="flex items-center gap-1.5 text-[11px]" style={{ color: C.textDim }} title="オン：ナレーション（漢字の文）に読み方辞書を当てて読み上げます。語の区切り・アクセントが自然になりやすい反面、固有名詞・略語を読み間違えることがあります（読み方辞書に足して直します）。オフ：読み上げ文（ひらがな）で読み上げます"><input type="checkbox" checked={ttsSrc === "narration"} onChange={(e) => setTtsSrc(e.target.checked ? "narration" : "reading")} /> 漢字の文（ナレーション）で読み上げる（オフで読み上げ文（ひらがな）。この画面の設定で、ほかの台本にも共通）</label>
                 {!fullLayout && AvatarToggle()}
                 <div className="flex items-center gap-2 flex-wrap text-[11px]" style={{ color: C.textDim }}>
                   <span>保存先：{canPickFolder() ? (exportFolder ? <b style={{ color: C.text }}>{exportFolder.name}</b> : "未選択（書き出し時に選びます）") : "ダウンロードフォルダ"}</span>
