@@ -278,10 +278,17 @@ export function pickThumbFor(pack: { name: string; modified: number }, packs: { 
   return gem.sort((a, b) => Math.abs(a.modified - pack.modified) - Math.abs(b.modified - pack.modified) || b.modified - a.modified)[0];
 }
 
-/** パックの中に入っているサムネ（thumbnail.* ／ thumb.* ／ Gemini_…）の名前 */
+/**
+ * パックの中に入っているサムネの名前。優先順：title_thumbnail.*（完成したタイトル画像）／thumbnail.*・thumb.*／
+ * 名前に thumbnail を含むもの（下書き用の thumbnail_canvas などは除く）／Gemini_…
+ */
 export function thumbInPack(files: Map<string, Uint8Array>): string | null {
-  const keys = Array.from(files.keys()).filter((k) => !k.includes('/') && IMAGE_RE.test(k));
-  return keys.find((k) => /^thumb(nail)?\./i.test(k)) ?? keys.find((k) => /^gemini/i.test(k)) ?? null;
+  const keys = Array.from(files.keys()).filter((k) => !k.includes('/') && IMAGE_RE.test(k)).sort();
+  return keys.find((k) => /^title[_-]?thumb(nail)?\./i.test(k))
+    ?? keys.find((k) => /^thumb(nail)?\./i.test(k))
+    ?? keys.find((k) => /thumb/i.test(k) && !/canvas|template|draft|base/i.test(k))
+    ?? keys.find((k) => /^gemini/i.test(k))
+    ?? null;
 }
 
 /** フォルダの中のパック（video_pack_*.zip などのzip、またはvideo.jsonのあるフォルダ）を新しい順に並べ、それぞれに合うサムネの画像を選ぶ */

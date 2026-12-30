@@ -121,7 +121,7 @@ export default function NotePackLoader({ disabled, hasProject, onLoaded }) {
               スライド1枚を1場面にして、画面いっぱいに出し、ナレーションを読み上げます（字幕付き）。パックの読み方（dict）は読み方辞書に足し、
               題名・説明・タグは概要欄に、章（chapter）は書き出すときに概要欄の目次（0:00 はじめに…）にします。
               サムネは、同じフォルダにあるGeminiの画像（Gemini_Generated_Image_…）のうち、そのパックの保存時刻にいちばん近いものを自動で使います
-              （パックの名前で始まる画像・パックの中の thumbnail.jpg があれば、そちらを優先）。
+              （パックの中の title_thumbnail.png・パックの名前で始まる画像があれば、そちらを優先）。
             </div>
             <div className="rounded p-2 flex items-center gap-2 flex-wrap" style={{ background: C.panel2, border: `1px solid ${C.borderSoft}` }}>
               <Folder size={13} style={{ color: C.textMuted }} />
@@ -139,7 +139,7 @@ export default function NotePackLoader({ disabled, hasProject, onLoaded }) {
                       {e.kind === "zip" ? <FileArchive size={12} style={{ color: C.textMuted }} /> : <Folder size={12} style={{ color: C.textMuted }} />}
                       <span className="flex-1 flex flex-col" style={{ wordBreak: "break-all" }}>
                         <span className="text-[12px]">{e.name}</span>
-                        <span className="text-[10px]" style={{ color: e.thumb ? C.textMuted : C.textDim }}>{e.thumb ? `サムネ：${e.thumb.name}` : "サムネ：見つかりません（同じフォルダにGeminiの画像を置くと自動で使います）"}</span>
+                        <span className="text-[10px]" style={{ color: e.thumb ? C.textMuted : C.textDim }}>{e.thumb ? `サムネ：${e.thumb.name}（パックの中に title_thumbnail があればそちらを使います）` : "サムネ：パックの中の title_thumbnail（無ければ、同じフォルダのGeminiの画像）"}</span>
                       </span>
                       <span className="text-[10px]" style={{ color: C.textDim }}>{fmtDate(e.modified)}</span>
                       <button onClick={() => loadEntry(e)} disabled={!!busy} className="text-[11px] px-2 py-0.5 rounded" style={btn(true)}>読み込む</button>

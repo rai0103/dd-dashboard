@@ -115,6 +115,10 @@ test('サムネ：パックの名前の画像を優先、無ければ前後の�
   assert.equal(pickThumbFor(packs[0], packs, [{ name: 'memo.png', modified: 1100 }]), null);
   const m = new Map([['video.json', new Uint8Array()], ['thumbnail.jpg', new Uint8Array([1])], ['slides/01.png', new Uint8Array()]]);
   assert.equal(thumbInPack(m), 'thumbnail.jpg');
+  // 動画パック（all in one）：title_thumbnail を使い、下書きの thumbnail_canvas は使わない
+  const m2 = new Map([['video.json', new Uint8Array()], ['thumbnail_canvas.png', new Uint8Array([1])], ['title_thumbnail.png', new Uint8Array([1])], ['slides/01.png', new Uint8Array()]]);
+  assert.equal(thumbInPack(m2), 'title_thumbnail.png');
+  assert.equal(thumbInPack(new Map([['thumbnail_canvas.png', new Uint8Array([1])]])), null);
 });
 
 test('ショート：1枚（オブジェクト）でも2〜3枚（配列）でも読め、4枚以上はエラー', () => {
