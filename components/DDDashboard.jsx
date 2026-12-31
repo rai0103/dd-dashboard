@@ -5510,6 +5510,37 @@ function fmtDateTimeJST(date) {
     return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")} JST`;
   } catch (e) { return date.toISOString(); }
 }
+// 保有資産の明細（全銘柄）：銘柄名・口座・評価額・構成比・リスククラス。そのままAIに渡して分析できるよう、Markdownの表にする。
+// 並びはリスククラス（A→E）ごと、同じクラスの中は評価額の大きい順。クラスごとの小計と、口座ごとのデータ日付も添える。
+function holdingsDetailLines(ctx) {
+  const { holdings, detailHoldings, holdingsDates = {}, rankLabels = {}, fixedPositions = {}, hideAmounts } = ctx;
+  const list = (detailHoldings && detailHoldings.length ? detailHoldings : holdings).filter((h) => Number.isFinite(h.amount) && h.amount !== 0);
+  const total = list.reduce((s, h) => s + h.amount, 0) || 1;
+  const order = ["A", "B", "C", "D", "E"];
+  const clsOf = (h) => (order.includes(h.rank) ? h.rank : "他");
+  const sorted = [...list].sort((a, b) => (order.indexOf(clsOf(a)) + 1 || 9) - (order.indexOf(clsOf(b)) + 1 || 9) || b.amount - a.amount);
+  const yenFull = (v) => `${Math.round(v).toLocaleString()}円`;
+  const pct = (v) => `${((v / total) * 100).toFixed(1)}%`;
+  const cell = (v) => String(v ?? "—").replace(/\|/g, "／").trim() || "—";
+  const L = [];
+  L.push(`■ 保有資産の明細（全${sorted.length}件${hideAmounts ? "" : `・合計 ${yenFull(total)}`}）`);
+  const dates = Object.entries(holdingsDates).filter(([, v]) => v).sort(([a], [b]) => a.localeCompare(b));
+  if (dates.length) L.push(`データ日付（口座ごとの最新の取り込み）: ${dates.map(([k, v]) => `${ownerDisplayLabel(k)} ${fmtDateSlash(v)}`).join("、")}`);
+  const labels = order.filter((c) => rankLabels[c]).map((c) => `${c}=${rankLabels[c]}`);
+  if (labels.length) L.push(`リスククラスの中身: ${labels.join(" / ")}`);
+  L.push("");
+  L.push(`| リスククラス | 銘柄 | 口座 | 区分 | カテゴリー | 通貨 | ${hideAmounts ? "" : "評価額 | "}構成比 |`);
+  L.push(`|---|---|---|---|---|---|${hideAmounts ? "" : "---:|"}---:|`);
+  for (const h of sorted) {
+    const name = `${cell(h.name)}${fixedPositions[h.name] !== undefined ? "（固定）" : ""}`;
+    L.push(`| ${clsOf(h)} | ${name} | ${cell(h.owner ? ownerDisplayLabel(h.owner) : "楽天証券")} | ${cell(h.account)} | ${cell(h.category)} | ${cell(fxExposureOf(h))} | ${hideAmounts ? "" : `${yenFull(h.amount)} | `}${pct(h.amount)} |`);
+  }
+  L.push("");
+  const sub = [...order, "他"].map((c) => [c, sorted.filter((h) => clsOf(h) === c).reduce((s, h) => s + h.amount, 0)]).filter(([, v]) => v);
+  L.push(`クラス別小計: ${sub.map(([c, v]) => `${c} ${hideAmounts ? "" : `${yenFull(v)}（`}${pct(v)}${hideAmounts ? "" : "）"}`).join(" / ")}`);
+  return L;
+}
+
 function buildSummaryMarkdown(ctx) {
   const { d, holdings, currentHoldingPct, effectiveModelRow, blocks, rankLabels, lifecycle, fixedPositions, checkpoints, recentStats, exposure, diff, consultQuestion, hideAmounts, generatedAt, crashFrequency, scope } = ctx;
   const includeAsset = scope !== "sp500";
@@ -5618,9 +5649,7 @@ function buildSummaryMarkdown(ctx) {
     for (const line of buildDD3RebalanceLines(dd3Plan, amt)) L.push(line);
     L.push("");
 
-    L.push("■ 保有資産（評価額上位20件）");
-    const sorted = [...holdings].sort((a, b) => b.amount - a.amount).slice(0, 20);
-    for (const h of sorted) L.push(`${h.name} / ${h.account} / ${amt(h.amount)} / ${h.rank}${fixedPositions[h.name] !== undefined ? " / 固定" : ""}`);
+    for (const line of holdingsDetailLines(ctx)) L.push(line);
     if (diff) {
       L.push("");
       L.push(`【前回サマリー（${fmtDateTimeJST(new Date(diff.prevDate))}）からの変更点】`);
@@ -5786,7 +5815,8 @@ function buildSummaryJSON(ctx) {
         projection: plan.projection.map((p) => ({ cat: p.cat, current_pct: p.curPct, new_pct: Number(p.newPct.toFixed(1)), target_pct: p.tgtPct, achievement_pct: Number(p.achievement.toFixed(0)) })),
       };
     })(),
-    holdings: holdings.map((h) => ({ name: h.name, account: h.account, owner: h.owner, category: h.category, currency: fxExposureOf(h), rank: h.rank, value: val(h.amount), pct_of_total: Number(((h.amount / (total || 1)) * 100).toFixed(1)), day_change_pct: null, fixed: fixedPositions[h.name] !== undefined })),
+    holdings_as_of: ctx.holdingsDates ?? {},
+    holdings: ((list) => { const t = list.reduce((a, h) => a + h.amount, 0) || 1; return list.map((h) => ({ name: h.name, account: h.account, owner: h.owner, category: h.category, currency: fxExposureOf(h), rank: h.rank, value: val(h.amount), pct_of_total: Number(((h.amount / t) * 100).toFixed(1)), day_change_pct: null, fixed: fixedPositions[h.name] !== undefined })); })(ctx.detailHoldings && ctx.detailHoldings.length ? ctx.detailHoldings : holdings),
     rank_summary: Object.fromEntries(CATS.map((cat) => [cat, { count: holdings.filter((h) => h.rank === cat).length, value: val(holdings.filter((h) => h.rank === cat).reduce((s, h) => s + h.amount, 0)) }])),
     category_summary: Object.fromEntries(sortGroupedForView(groupByField(holdings, "category"), "category").map((g) => [g.name, { count: holdings.filter((h) => h.category === g.name).length, value: val(g.value) }])),
     changes_since_last: diff ? { prev_generated_at: diff.prevDate, sold: diff.sold.map((s) => ({ name: s.name, value: val(s.amount) })), bought: diff.bought.map((b) => ({ name: b.name, value: val(b.amount) })), changed: diff.changed.map((c) => ({ name: c.name, from: val(c.from), to: val(c.to) })) } : null,
@@ -6376,7 +6406,7 @@ async function verifyClipboardWrite(expected) {
   } catch (e) { return null; }
 }
 /* ---------------- 詳細サマリー出力モーダル ---------------- */
-function SummaryModalContent({ d, dVoo, dQqq, holdings, currentHoldingPct, effectiveModelRow, blocks, rankLabels, lifecycle, onLifecycleChange, fixedPositions, onFixedPositionChange, checkpoints, prevSnapshot, onSaveSnapshot, crashFrequency }) {
+function SummaryModalContent({ d, dVoo, dQqq, holdings, detailHoldings = null, holdingsDates = {}, currentHoldingPct, effectiveModelRow, blocks, rankLabels, lifecycle, onLifecycleChange, fixedPositions, onFixedPositionChange, checkpoints, prevSnapshot, onSaveSnapshot, crashFrequency }) {
   const [format, setFormat] = useState("json");
   const [scope, setScope] = useState("all");
   const [hideAmounts, setHideAmounts] = useState(false);
@@ -6398,8 +6428,8 @@ function SummaryModalContent({ d, dVoo, dQqq, holdings, currentHoldingPct, effec
   // このサマリーを閉じた時点の保有内容を「次回比較用」のスナップショットとして保存する（開いている間は前回分との差分を表示し続ける）。
   useEffect(() => () => onSaveSnapshot(holdings, generatedAt), []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const ctx = useMemo(() => ({ d, dVoo, dQqq, holdings, currentHoldingPct, effectiveModelRow, blocks, rankLabels, lifecycle, fixedPositions, checkpoints, recentStats, exposure, diff, consultQuestion, hideAmounts, generatedAt, crashFrequency, scope }),
-    [d, dVoo, dQqq, holdings, currentHoldingPct, effectiveModelRow, blocks, rankLabels, lifecycle, fixedPositions, checkpoints, recentStats, exposure, diff, consultQuestion, hideAmounts, generatedAt, crashFrequency, scope]);
+  const ctx = useMemo(() => ({ d, dVoo, dQqq, holdings, detailHoldings, holdingsDates, currentHoldingPct, effectiveModelRow, blocks, rankLabels, lifecycle, fixedPositions, checkpoints, recentStats, exposure, diff, consultQuestion, hideAmounts, generatedAt, crashFrequency, scope }),
+    [d, dVoo, dQqq, holdings, detailHoldings, holdingsDates, currentHoldingPct, effectiveModelRow, blocks, rankLabels, lifecycle, fixedPositions, checkpoints, recentStats, exposure, diff, consultQuestion, hideAmounts, generatedAt, crashFrequency, scope]);
   // 出力生成中に例外が起きても空文字/undefinedのままコピーされてしまわないよう、失敗時はエラー内容そのものを出力する。
   const output = useMemo(() => {
     try { return format === "md" ? buildSummaryMarkdown(ctx) : JSON.stringify(buildSummaryJSON(ctx), null, 2); }
@@ -10386,7 +10416,7 @@ export default function DDDashboard() {
       {modal?.type === "bottomScore" && <FullScreenModal title={activeBottom.hold.applicable ? `${activeBottomLabel}底値判定：${bottomLabel(activeBottomFull, activeBottom.hold.state)} が底値として確定する確率（${activeBottomLabel}実績から都度算出）` : `${activeBottomLabel}底値判定（${activeBottomLabel}実績から都度算出）`} onClose={() => setModal(null)}><BottomScoreModalContent bottom={activeBottom} FULL={activeBottomFull} instrumentLabel={activeBottomLabel} qqqGapStats={qqqGapStats} currentQqqDD={dQqq?.currentDD ?? null} /></FullScreenModal>}
       {modal?.type === "yearForecast" && <FullScreenModal title={`${forecastYear}年 年騰落率予測${yearForecast?.blendedForecastPct != null ? `（総合：${yearForecast.blendedForecastPct > 0 ? "+" : ""}${yearForecast.blendedForecastPct.toFixed(1)}%）` : ""}`} onClose={() => setModal(null)}><YearForecastModalContent forecast={yearForecast} trajectory={yearForecastTrajectoryData} yearPoints={forecastYearPoints} forecastYear={forecastYear} forwardPath={yearForecastTrajectoryForwardPath} nextYearForecast={nextYearForecast} thisYearStartPrice={thisYearStartPrice} thisYearEndApproxPrice={thisYearEndApproxPrice} history={yearForecastHistory} forecastPath={yearForecastChartPath} qqqCorrelation={qqqSpxCorrelation} crashFrequency={bottom.stats.crashFrequency} /></FullScreenModal>}
       {modal?.type === "realHoldingsRanking" && <FullScreenModal title="実質保有銘柄ランキング" onClose={() => setModal(null)}><RealHoldingsRankingContent holdings={combinedHoldings} /></FullScreenModal>}
-      {modal?.type === "summary" && <FullScreenModal title="詳細サマリー出力（AI相談用）" onClose={() => setModal(null)}><SummaryModalContent d={d} dVoo={dVoo} dQqq={dQqq} holdings={holdings} currentHoldingPct={currentHoldingPct} effectiveModelRow={effectiveModelRow} blocks={blocks} rankLabels={rankLabels} lifecycle={lifecycle} onLifecycleChange={handleLifecycleChange} fixedPositions={fixedPositions} onFixedPositionChange={handleFixedPositionChange} checkpoints={checkpoints} prevSnapshot={prevSnapshot} onSaveSnapshot={handleSaveSnapshot} crashFrequency={bottom.stats.crashFrequency} /></FullScreenModal>}
+      {modal?.type === "summary" && <FullScreenModal title="詳細サマリー出力（AI相談用）" onClose={() => setModal(null)}><SummaryModalContent d={d} dVoo={dVoo} dQqq={dQqq} holdings={holdings} detailHoldings={combinedHoldings} holdingsDates={ownerUpdatedDates} currentHoldingPct={currentHoldingPct} effectiveModelRow={effectiveModelRow} blocks={blocks} rankLabels={rankLabels} lifecycle={lifecycle} onLifecycleChange={handleLifecycleChange} fixedPositions={fixedPositions} onFixedPositionChange={handleFixedPositionChange} checkpoints={checkpoints} prevSnapshot={prevSnapshot} onSaveSnapshot={handleSaveSnapshot} crashFrequency={bottom.stats.crashFrequency} /></FullScreenModal>}
       {modal?.type === "mobileChartZoom" && <MobileChartZoomModal onClose={() => setModal(null)} chartData={chartData} rangeDays={rangeDays} d={d} hidden={hidden} toggle={toggle} period={period} setPeriod={setPeriod} periodStats={periodStats} historicalCrashes={historicalCrashes} selectedCrash={selectedCrash} onSelectCrash={handleSelectCrash} comparisonData={comparisonData} hiddenCrash={hiddenCrash} toggleCrash={toggleCrash} crashLegendItems={crashLegendItems} dQqq={dQqq} qqqChartData={qqqChartData} qqqRangeDays={qqqRangeDays} qqqPeriodStats={qqqPeriodStats} goldView={goldView} sourceViews={sourceViews} chartSources={chartSources} onToggleChartSource={toggleChartSource} yearCompare={yearCompare} setYearCompare={setYearCompare} initialTab={chartTab} isRealDevice={isMobileAuto} />}
 
       {isMobile ? (
