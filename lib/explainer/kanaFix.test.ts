@@ -42,3 +42,13 @@ test("katakanaDictWords：辞書の語の読みをカタカナにする（ナレ
   assert.equal(katakanaDictWords("しんせつを、ていあんしていて、くにが", "新設を提案していて、国が", dict), "しんせつを、テイアンしていて、くにが");
   assert.equal(katakanaDictWords("ていあんです", "別の文", dict), "ていあんです");
 });
+
+test("splitLongSentences：長い文は上限の手前の読点で句点に区切る（Googleの声で無音になるのを防ぐ）", async () => {
+  const { splitLongSentences } = await import("./kanaFix.ts");
+  const s = "まずは結論として移行年数と現在地を先にお見せし、前半で馬車から自動車への歴史、後半で事故95%減の実証データ、普及時期の予測、タクシー雇用の行方、そして人の運転が乗馬のように娯楽として残る可能性まで順に見ていきます。";
+  const out = splitLongSentences(s, 70);
+  for (const x of out.split(/(?<=[。！？])/)) assert.ok(Array.from(x).length <= 70, x);
+  assert.equal(out.replace(/[。、]/g, ""), s.replace(/[。、]/g, ""));
+  assert.equal(splitLongSentences("短い文です。次も短い。", 70), "短い文です。次も短い。");
+  assert.equal(splitLongSentences("あ".repeat(80) + "。", 70), "あ".repeat(80) + "。"); // 読点が無ければそのまま
+});

@@ -145,3 +145,22 @@ export function katakanaDictWords(text: string, narration: string, dict: { word:
   for (const e of list) out = out.split(e.reading).join(toKata(e.reading));
   return out;
 }
+
+/**
+ * GoogleのChirp 3 HDの声は、句点までの1文が長すぎると音声を作らない（「sentences that are too long」で失敗し、その場面が無音になる）。
+ * 長い文は、上限の手前でいちばん後ろの読点「、」を句点「。」に変えて区切る（読点が無ければそのまま）。閉じかっこの中の「？」なども文の終わりとして扱う。
+ */
+export function splitLongSentences(text: string, max = 70): string {
+  const parts = String(text || '').split(/(?<=[。！？!?])/);
+  return parts.map((sen) => {
+    let rest = sen, out = '';
+    while (Array.from(rest).length > max) {
+      const head = rest.slice(0, max);
+      const at = Math.max(head.lastIndexOf('、'), head.lastIndexOf('，'));
+      if (at < max * 0.3) break; // 前のほうにしか読点が無いときは区切らない（短すぎる文ができる）
+      out += rest.slice(0, at) + '。';
+      rest = rest.slice(at + 1);
+    }
+    return out + rest;
+  }).join('');
+}

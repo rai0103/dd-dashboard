@@ -6,7 +6,7 @@
 //    そのまま共有する（同じサイト内のページなので、長尺動画作成で登録したものがここでも選べる）。
 // 違い：台本は「テーマ＋参考情報（テキスト・URL・PDF）」からAIが作る。図解はすべて自作の図形・アイコンで描く（著作権・肖像権への配慮）。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fixHaForTts, katakanaDictWords } from "@/lib/explainer/kanaFix";
+import { fixHaForTts, katakanaDictWords, splitLongSentences } from "@/lib/explainer/kanaFix";
 import { loadReadingDict, saveReadingDict, upsertReading, removeReading, onReadingDictChange, applyReadingDict, applyReadingDictToText, readingEditContext, BUILTIN_READINGS, getReadingDict, collapseLongVowels } from "@/lib/explainer/readingDict";
 import { findAcronyms, spelledVariants, lookupAcronymReadings } from "@/lib/explainer/acronyms";
 import { exportFolderName } from "@/lib/explainer/videoShortName";
@@ -132,7 +132,8 @@ const ttsText = (sc) => addTtsPausesWithDates(ttsSource === "narration" || !read
 // 読み方辞書に登録した語の読みをカタカナにして渡す（12/18：「ていあん」が「えんいん」のように読まれた）
 /** ナレーションの無い場面（動画パックの最初のサムネ）：音声を作らず、最低の秒数だけ見せる */
 const silentScene = (sc) => !String(sc?.narration || "").trim();
-const ttsTextFor = (sc, voice) => (String(voice || "").startsWith("google:") ? katakanaDictWords(ttsText(sc), sc.narration || "", getReadingDict()) : ttsText(sc));
+// Googleの声（Chirp 3 HD）は1文が長すぎると音声を作らず無音になるため、長い文は読点で区切る
+const ttsTextFor = (sc, voice) => (String(voice || "").startsWith("google:") ? splitLongSentences(katakanaDictWords(ttsText(sc), sc.narration || "", getReadingDict())) : ttsText(sc));
 // テキスト欄の高さを中身に合わせる（スクロールバーを出さずに全文を表示する）
 /** 画像ファイルを、長い辺が maxSide 以下のJPEG（base64）にする（AIに参考画像として渡すため。大きすぎる画像は送らない） */
 async function imageFileToBase64Jpeg(file, maxSide = 1536) {
