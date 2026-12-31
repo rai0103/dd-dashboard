@@ -122,7 +122,10 @@ const ttsReading = (sc) => String(sc.reading || "").replace(/[\s\u3000]+/g, "");
 // 漢字の文のほうが、音声合成が語の区切り・アクセントを決めやすく、なめらかに読む（動画パックで確認）。読み間違えた語は読み方辞書に足す
 const TTS_SOURCE_KEY = "explainer-tts-source-v1";
 let ttsSource = (() => { try { return localStorage.getItem(TTS_SOURCE_KEY) === "narration" ? "narration" : "reading"; } catch (e) { return "reading"; } })();
-const ttsText = (sc) => addTtsPausesWithDates(ttsSource === "narration" || sc.readingStale || !sc.reading ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(ttsReading(sc), sc.narration), sc.narration, getReadingDict())), sc.narration), sc.narration);
+// 読み上げ文に漢字が残っているとき（ナレーションをそのまま写した等）は読み上げ文として使えないので、ナレーションに読み方辞書を当てて読む。
+// 読み上げ文に英字の語（HD 等）が残っていても、読み方辞書の語なら読みに置き換えてから音声合成に渡す
+const readingUsable = (sc) => !!sc.reading && !sc.readingStale && !/[一-龯々〆ヵヶ]/.test(sc.reading);
+const ttsText = (sc) => addTtsPausesWithDates(ttsSource === "narration" || !readingUsable(sc) ? applyTermReadings(applyReadingDictToText(sc.narration)) : applyReadingDict(applyTermReadings(fixHaForTts(applyReadingDict(applyReadingDictToText(ttsReading(sc)), sc.narration), sc.narration, getReadingDict())), sc.narration), sc.narration);
 // 声ごとの読み上げ文：Googleの声（Chirp3 等）は、ひらがなだけの文で語の切れ目を取り違えて別の音で読むことがあるため、
 // 読み方辞書に登録した語の読みをカタカナにして渡す（12/18：「ていあん」が「えんいん」のように読まれた）
 /** ナレーションの無い場面（動画パックの最初のサムネ）：音声を作らず、最低の秒数だけ見せる */
