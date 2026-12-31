@@ -8025,7 +8025,7 @@ function InvestmentAutoPanel({ baseMeta, inputs, data, message, onSaveManual, on
         {baseMeta ? (
           <div style={{ color: C.textMuted }}>{baseMeta.fileName}（最後の月 {baseMeta.lastDate ? fmtDateSlash(baseMeta.lastDate) : "—"}・{new Date(baseMeta.uploadedAt).toLocaleDateString("ja-JP")}に保存）。この後の月の列を、前月の列の数式・書式ごと書き足します。</div>
         ) : (
-          <div style={{ color: C.amber }}>まだありません。実績パフォーマンスの「再アップロード」から、今お使いの投資収支Excelを一度アップロードしてください（この端末に保存され、以降はCSV・スクショから自動で更新します）。</div>
+          <div style={{ color: C.amber }}>まだありません。実績パフォーマンスの「投資収支Excelを一度アップロード」（または「ひな形のExcelを差し替え」）から、今お使いの投資収支Excelを一度アップロードしてください（この端末に保存され、以降はCSV・スクショから自動で更新します）。</div>
         )}
       </div>
       <div className="flex gap-2 flex-wrap items-center">
@@ -8117,7 +8117,10 @@ function InvestmentUploadModalContent({ existing, onSave, onClose }) {
 
   return (
     <div className="text-sm">
-      <p className="mb-3" style={{ color: C.textMuted }}>毎月月末の投資収支Excel（.xlsx）をアップロードしてください。ファイルには常に開始時点からの全履歴が入っている前提のため、最新版ファイルで既存データを丸ごと置き換えます（差分アップロードは不要です）。アップロードしたExcelは、楽天証券CSV・各社スクショからの自動更新（データ入力の「投資収支Excel」）のひな形としてこの端末に保存します。</p>
+      <p className="mb-3" style={{ color: C.textMuted, lineHeight: 1.7 }}>
+        <b style={{ color: C.text }}>ふだんはアップロード不要です。</b>実績パフォーマンスは、「保有資産データ」の楽天証券CSV・「証券会社スクショ取込」の各社スクショを取り込むと自動で更新されます（取り込んでいない口座は、直近に取り込んだ値を引き継ぎます）。
+        ここでのアップロードは、自動更新のひな形になる投資収支Excel（.xlsx）をこの端末に置くとき（初回・別の端末・Excelを手で直したとき）だけ使います。アップロードしたExcelの内容で実績パフォーマンスを置き換え、以降の月はCSV・スクショの取り込みでExcelに書き足していきます。
+      </p>
       <label className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded cursor-pointer" style={{ background: C.teal, color: C.bg, fontWeight: 700 }}>
         <Upload size={13} /> Excelファイルを選択
         <input type="file" accept=".xlsx" className="hidden" onChange={handleFile} />
@@ -8985,7 +8988,57 @@ function RiskClassHistorySection({ data, holdings, brokerHoldingHistory, recorde
   );
 }
 
-function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdingsAsOf = {}, brokerHoldingHistory = {}, brokerSummaries = {}, riskClassHistory = null, onSaveRiskClassHistory, categoryDefaultRanks = {}, overrides = {}, onOpenUpload, onReset, tradeHistory = null, onSaveTradeHistory, onResetTradeHistory }) {
+// 実績パフォーマンスの自動更新の状況：いちばん新しい月に、どの口座を取り込んだか／取り込んでいない口座はいつの値を引き継いでいるか
+function InvestmentAutoStatus({ auto, data, onOpenUpload, onReset }) {
+  const baseMeta = auto?.baseMeta ?? null;
+  const months = Object.values(auto?.inputs || {}).filter((m) => m?.date).sort((a, b) => a.date.localeCompare(b.date));
+  const latest = months[months.length - 1] ?? null;
+  const dataLast = lastValidPoint(data?.series ?? [], "totalAssets")?.date ?? null;
+  const builtAt = data?.autoUpdate?.builtAt ? new Date(data.autoUpdate.builtAt).toLocaleString("ja-JP") : null;
+  const lastOf = (k) => { for (let i = months.length - 1; i >= 0; i--) { const src = months[i].sources?.[k]; if (src) return { month: months[i].date, asOf: src.asOf }; } return null; };
+  const smallBtn = { background: C.panel2, color: C.textMuted, border: `1px solid ${C.borderSoft}`, cursor: "pointer" };
+  return (
+    <div className="rounded px-3 py-2 text-xs flex flex-col gap-1.5" style={{ background: C.panel2, border: `1px solid ${baseMeta ? C.borderSoft : C.amber + "66"}` }}>
+      <div className="flex items-center gap-2 flex-wrap">
+        <RefreshCw size={12} style={{ color: baseMeta ? C.teal : C.amber }} />
+        <b>自動更新</b>
+        <span style={{ color: C.textMuted }}>楽天証券のCSV・各社のスクショを取り込むと、この画面が自動で更新されます</span>
+        <div className="ml-auto flex gap-2">
+          <button onClick={onOpenUpload} className="text-[10px] px-2 py-0.5 rounded" style={smallBtn} title="自動更新のひな形になる投資収支Excelを差し替えます（ふだんは不要）">ひな形のExcelを差し替え</button>
+          {onReset && <button onClick={onReset} className="text-[10px] px-2 py-0.5 rounded" style={{ ...smallBtn, color: C.rust }}>削除</button>}
+        </div>
+      </div>
+      {!baseMeta ? (
+        <div style={{ color: C.amber, lineHeight: 1.6 }}>
+          この端末に自動更新のひな形（投資収支Excel）がまだありません。いまお使いの投資収支Excelを一度だけアップロードしてください。以降はCSV・スクショの取り込みだけで、月ごとの列が自動で書き足されます。
+          <button onClick={onOpenUpload} className="ml-2 text-[11px] px-2 py-0.5 rounded" style={{ background: C.teal, color: C.bg, fontWeight: 700, border: "none", cursor: "pointer" }}>投資収支Excelを一度アップロード</button>
+        </div>
+      ) : (
+        <>
+          <div style={{ color: C.textDim }}>
+            データ最終日 <b className="mono" style={{ color: C.text }}>{dataLast ? fmtDateSlash(dataLast) : "—"}</b>
+            {builtAt && <>　最終更新 {builtAt}</>}
+          </div>
+          {auto?.message && /失敗|できません/.test(auto.message) && <div style={{ color: C.rust }}>{auto.message}</div>}
+          {latest ? (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span style={{ color: C.textDim }}>{fmtDateSlash(latest.date)}の列：</span>
+              {AUTO_SOURCES.filter(([k]) => k !== "manual").map(([k, label]) => {
+                const src = latest.sources?.[k];
+                if (src) return <span key={k} className="text-[10px] px-1.5 py-0.5 rounded" title={`取得日 ${src.asOf ?? "—"}`} style={{ background: `${C.teal}22`, color: C.teal, border: `1px solid ${C.teal}55` }}>{label} 取込済{src.asOf ? `（${fmtDateSlash(src.asOf)}）` : ""}</span>;
+                const prev = lastOf(k);
+                const from = prev ? (prev.asOf ? fmtDateSlash(prev.asOf) : `${fmtDateSlash(prev.month)}の列`) : baseMeta.lastDate ? `${fmtDateSlash(baseMeta.lastDate)}（ひな形）` : "ひな形";
+                return <span key={k} className="text-[10px] px-1.5 py-0.5 rounded" title="この月はまだ取り込んでいないため、直近に取り込んだ値を引き継いでいます" style={{ background: `${C.amber}18`, color: C.amber, border: `1px solid ${C.amber}44` }}>{label} 直近の値（{from}）</span>;
+              })}
+            </div>
+          ) : <div style={{ color: C.textDim }}>まだCSV・スクショの取り込みがありません（ひな形の{baseMeta.lastDate ? fmtDateSlash(baseMeta.lastDate) : "最後の月"}までを表示しています）。</div>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdingsAsOf = {}, brokerHoldingHistory = {}, brokerSummaries = {}, riskClassHistory = null, auto = null, onSaveRiskClassHistory, categoryDefaultRanks = {}, overrides = {}, onOpenUpload, onReset, tradeHistory = null, onSaveTradeHistory, onResetTradeHistory }) {
   const yen = (v) => (v == null ? "—" : `¥${Math.round(v).toLocaleString()}`);
   const allSeries = data?.series ?? [];
   // [表示期間] グラフ・表の開始年／終了年（ブラウザに覚えておく）。起点は開始年の前年末（その年の成績も見えるように）
@@ -9121,8 +9174,8 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
   if (!data || !series.length) {
     return (
       <div className="text-sm" style={{ color: C.textMuted }}>
-        まだ投資収支Excelがアップロードされていません。
-        <button onClick={onOpenUpload} className="ml-2 text-xs px-3 py-1.5 rounded" style={{ background: C.teal, color: C.bg, fontWeight: 700, border: "none", cursor: "pointer" }}>Excelをアップロード</button>
+        まだ実績パフォーマンスのデータがありません。自動更新のひな形として、いまお使いの投資収支Excelを一度だけアップロードしてください（以降は楽天証券CSV・各社スクショの取り込みで自動更新されます）。
+        <button onClick={onOpenUpload} className="ml-2 text-xs px-3 py-1.5 rounded" style={{ background: C.teal, color: C.bg, fontWeight: 700, border: "none", cursor: "pointer" }}>投資収支Excelを一度アップロード</button>
         <div className="mt-6"><TradeRankingSection history={tradeHistory} onSave={onSaveTradeHistory} onReset={onResetTradeHistory} /></div>
       </div>
     );
@@ -9138,13 +9191,7 @@ function InvestmentPerformanceModalContent({ data, d, dQqq, holdings = [], holdi
 
   return (
     <div className="text-sm" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-      <div className="flex items-center justify-between flex-wrap gap-2">
-        <div className="text-xs" style={{ color: C.textDim }}>データ最終日: {fmtDateSlash(lastValidPoint(allSeries, "totalAssets")?.date ?? endDateIso)}（出典: {data.sourceFileName}）</div>
-        <div className="flex gap-2">
-          <button onClick={onOpenUpload} className="text-xs px-2.5 py-1 rounded" style={{ background: C.panel2, color: C.textMuted, border: `1px solid ${C.borderSoft}`, cursor: "pointer" }}>再アップロード</button>
-          <button onClick={onReset} className="text-xs px-2.5 py-1 rounded" style={{ background: C.panel2, color: C.rust, border: `1px solid ${C.borderSoft}`, cursor: "pointer" }}>削除</button>
-        </div>
-      </div>
+      <InvestmentAutoStatus auto={auto} data={data} onOpenUpload={onOpenUpload} onReset={onReset} />
 
       {data.errors.length > 0 && (
         <div className="rounded px-3 py-2 text-xs" style={{ color: C.amber, background: "rgba(217,162,75,0.12)", border: `1px solid ${C.amber}44` }}>
@@ -10327,8 +10374,8 @@ export default function DDDashboard() {
       {modal?.type === "portfolio" && <FullScreenModal title={<>ポートフォリオ構成表{holdingsDateSuffix}</>} onClose={() => setModal(null)}><PortfolioTableContent view={pieView} holdings={holdings} brokerSummaries={brokerSummaries} ownerDates={ownerUpdatedDates} onEditHolding={handleHoldingFieldEdit} onDeleteHolding={handleDeleteHolding} /></FullScreenModal>}
       {modal?.type === "ddTable" && <FullScreenModal title="DD毎のA〜E配分表" onClose={() => setModal(null)}><DDTableContent modelRow={d.modelRow} modelRows={d.trackRecord.dynamicModelRows} holdings={holdings} actualHoldings={combinedHoldings} currentDD={d.currentDD} asOfLabel={holdingsDateLabel} lastSyncedLabel={lastSyncedLabel} /></FullScreenModal>}
       {modal?.type === "modelDebug" && <FullScreenModal title="動的配分モデル デバッグビュー" onClose={() => setModal(null)}><ModelDebugContent d={d} dQqq={dQqq} qqqAmplification={qqqAmplification} /></FullScreenModal>}
-      {modal?.type === "investmentUpload" && <FullScreenModal title="投資収支Excel アップロード" onClose={() => setModal(null)}><InvestmentUploadModalContent existing={investmentPerformance} onSave={handleSaveInvestmentPerformance} onClose={() => setModal(null)} /></FullScreenModal>}
-      {modal?.type === "investmentPerformance" && <FullScreenModal title="実績パフォーマンス" onClose={() => setModal(null)}><InvestmentPerformanceModalContent tradeHistory={tradeHistory} onSaveTradeHistory={handleSaveTradeHistory} onResetTradeHistory={handleResetTradeHistory} data={investmentPerformance} d={d} dQqq={dQqq} holdings={holdings} holdingsAsOf={holdingsAsOf} brokerHoldingHistory={brokerHoldingHistory} brokerSummaries={brokerSummaries} riskClassHistory={riskClassHistory} onSaveRiskClassHistory={handleSaveRiskClassHistory} categoryDefaultRanks={categoryDefaultRanks} overrides={overrides} onOpenUpload={() => setModal({ type: "investmentUpload" })} onReset={() => { if (window.confirm("投資収支データを削除しますか？")) { handleResetInvestmentPerformance(); setModal(null); } }} /></FullScreenModal>}
+      {modal?.type === "investmentUpload" && <FullScreenModal title="投資収支Excel（自動更新のひな形）のアップロード" onClose={() => setModal(null)}><InvestmentUploadModalContent existing={investmentPerformance} onSave={handleSaveInvestmentPerformance} onClose={() => setModal(null)} /></FullScreenModal>}
+      {modal?.type === "investmentPerformance" && <FullScreenModal title="実績パフォーマンス" onClose={() => setModal(null)}><InvestmentPerformanceModalContent tradeHistory={tradeHistory} onSaveTradeHistory={handleSaveTradeHistory} onResetTradeHistory={handleResetTradeHistory} data={investmentPerformance} d={d} dQqq={dQqq} holdings={holdings} holdingsAsOf={holdingsAsOf} brokerHoldingHistory={brokerHoldingHistory} brokerSummaries={brokerSummaries} riskClassHistory={riskClassHistory} auto={{ baseMeta: investmentBaseMeta, inputs: monthInputs, message: investmentAutoMsg }} onSaveRiskClassHistory={handleSaveRiskClassHistory} categoryDefaultRanks={categoryDefaultRanks} overrides={overrides} onOpenUpload={() => setModal({ type: "investmentUpload" })} onReset={() => { if (window.confirm("投資収支データを削除しますか？")) { handleResetInvestmentPerformance(); setModal(null); } }} /></FullScreenModal>}
       {modal?.type === "rank" && <FullScreenModal title={`${modal.rank}ランクの保有銘柄`} onClose={() => setModal(null)}><RankHoldingsContent rank={modal.rank} holdings={holdings} onEditHolding={handleHoldingFieldEdit} onDeleteHolding={handleDeleteHolding} /></FullScreenModal>}
       {modal?.type === "crash" && <FullScreenModal title={`${crashDisplayName(modal.crash)}（${modal.crash.start} 〜）と現状の比較`} onClose={() => setModal(null)}><CrashModalContent crash={crashPool.find((c) => c.id === modal.crash.id) ?? modal.crash} daysSinceATH={d.daysSinceATH} currentDD={d.currentDD} currentEpisodeCurve={d.currentEpisodeCurve} qqqFull={dQqq?.FULL ?? null} goldFull={goldSeries} allCrashes={historicalCrashes} onJump={(c) => setModal({ type: "crash", crash: c })} /></FullScreenModal>}
       {modal?.type === "ddChart" && <FullScreenModal title={chartSourceTitle(chartSource)} onClose={() => setModal(null)}><DDChartModalContent initialTab={chartTab} chartData={chartData} rangeDays={rangeDays} d={d} hidden={hidden} toggle={toggle} period={period} setPeriod={setPeriod} periodStats={periodStats} historicalCrashes={historicalCrashes} selectedCrash={selectedCrash} onSelectCrash={handleSelectCrash} comparisonData={comparisonData} hiddenCrash={hiddenCrash} toggleCrash={toggleCrash} crashLegendItems={crashLegendItems} dQqq={dQqq} qqqChartData={qqqChartData} qqqRangeDays={qqqRangeDays} qqqPeriodStats={qqqPeriodStats} goldView={goldView} sourceViews={sourceViews} chartSources={chartSources} onToggleChartSource={toggleChartSource} yearCompare={yearCompare} setYearCompare={setYearCompare} /></FullScreenModal>}
